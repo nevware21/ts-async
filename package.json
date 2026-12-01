@@ -129,7 +129,7 @@
         {
             "name": "es5-full",
             "path": "lib/dist/es5/mod/ts-async.js",
-            "limit": "20 kb",
+            "limit": "20.5 kb",
             "brotli": false,
             "ignore": [
                 "lib/dist/es5/mod/polyfills.js",
@@ -180,7 +180,7 @@
         {
             "name": "es5-any",
             "path": "lib/dist/es5/mod/ts-async.js",
-            "limit": "13 kb",
+            "limit": "13.5 kb",
             "import": "{ createAnyPromise }",
             "brotli": false,
             "ignore": [
@@ -191,7 +191,7 @@
         {
             "name": "es5-race",
             "path": "lib/dist/es5/mod/ts-async.js",
-            "limit": "12 kb",
+            "limit": "12.5 kb",
             "import": "{ createRacePromise }",
             "brotli": false,
             "ignore": [
@@ -202,14 +202,14 @@
         {
             "name": "es5-polypromise",
             "path": "lib/dist/es5/mod/ts-async.js",
-            "limit": "14 kb",
+            "limit": "14.5 kb",
             "import": "{ PolyPromise }",
             "brotli": false
         },
         {
             "name": "es5-polyfill",
             "path": "lib/build/es5/mod/polyfills.js",
-            "limit": "14.5 kb",
+            "limit": "15 kb",
             "brotli": false
         }
     ]

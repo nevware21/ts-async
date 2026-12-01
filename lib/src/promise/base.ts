@@ -10,7 +10,7 @@ import {
     arrSlice, dumpObj, getKnownSymbol, hasSymbol, isFunction, isPromiseLike, isUndefined,
     throwTypeError, WellKnownSymbols, objToString, scheduleTimeout, ITimerHandler, getWindow, isNode,
     getGlobal, objDefine, objDefineProp, iterForOf, isIterable, isArray, arrForEach, createCachedValue,
-    ICachedValue, safe, getInst, createCustomError
+    ICachedValue, safe, getInst, createCustomError, isObject
 } from "@nevware21/ts-utils";
 import { doAwait, doAwaitResponse } from "./await";
 import { _addDebugState, _promiseDebugEnabled } from "./debug";
@@ -21,7 +21,7 @@ import {
 } from "../interfaces/types";
 import { ePromiseState, STRING_STATES } from "../internal/state";
 import { emitEvent } from "./event";
-import { REJECTED, STR_PROMISE } from "../internal/constants";
+import { PROMISE_WRAPPER, REJECTED, STR_PROMISE } from "../internal/constants";
 import { IPromiseResult } from "../interfaces/IPromiseResult";
 
 //#ifdef DEBUG
@@ -146,26 +146,23 @@ export function _createPromise<T>(newPromise: PromiseCreatorFn, processor: Promi
                         //#endif
                         let handler = _state === ePromiseState.Resolved ? onResolved : onRejected;
                         // Promises/A+ 2.2.1: If onFulfilled/onRejected is not a function, it must be ignored
-                        let value = isFunction(handler) ? handler(_settledValue) : _settledValue;
-                        //#ifdef DEBUG
-                        _debugLog(_toString(), "Handling Result " + dumpFnObj(value));
-                        //#endif
-    
-                        if (isPromiseLike(value)) {
-                            // The called handlers returned a new promise, so the chained promise
-                            // will follow the state of this promise.
-                            value.then(resolve as any, reject);
-                        } else if (isFunction(handler)) {
-                            // If we have a handler then chained promises are always "resolved" with the result returned
+                        if (isFunction(handler)) {
+                            let value = handler(_settledValue);
+                            //#ifdef DEBUG
+                            _debugLog(_toString(), "Handling Result " + dumpFnObj(value));
+                            //#endif
+
+                            // If we have a handler then chained promises are always "resolved" with the result returned,
+                            // resolve() will adopt the state of any returned thenable (Promises/A+ 2.3)
                             resolve(value as any);
                         } else if (_state === ePromiseState.Rejected) {
-                            // If this promise is rejected then the chained promise should be rejected
-                            // with either the settled value of this promise or the return value of the handler.
-                            reject(value);
+                            // If this promise is rejected then the chained promise should be rejected with the
+                            // settled value of this promise, even if that value is a thenable (Promises/A+ 2.2.7.4)
+                            reject(_settledValue);
                         } else {
                             // If this promise is fulfilled, then the chained promise is also fulfilled
-                            // with either the settled value of this promise or the return value of the handler.
-                            resolve(value as any);
+                            // with the settled value of this promise.
+                            resolve(_settledValue as any);
                         }
                     } catch (e) {
                         reject(e);
@@ -252,27 +249,69 @@ export function _createPromise<T>(newPromise: PromiseCreatorFn, processor: Promi
     }
 
     function _createSettleIfFn(newState: ePromiseState, allowState: ePromiseState) {
-        return (theValue: T) => {
+        return (value: T) => {
             if (_state === allowState) {
-                if (newState === ePromiseState.Resolved && isPromiseLike(theValue)) {
+                let theState = newState;
+                let theValue = value;
+
+                // Promises/A+ 2.3: The Promise Resolution Procedure
+                if (theState === ePromiseState.Resolved && (isObject(theValue) || isFunction(theValue))) {
+                    let thenFn: any;
+
+                    // Mark this promise as resolving before reading "then", so that any re-entrant calls to the resolve
+                    // or reject functions (i.e. from a "then" getter) are ignored, as the promise is already resolved
                     _state = ePromiseState.Resolving;
-                    //#ifdef DEBUG
-                    _debugLog(_toString(), "Resolving");
-                    //#endif
-                    theValue.then(
-                        _createSettleIfFn(ePromiseState.Resolved, ePromiseState.Resolving),
-                        _createSettleIfFn(ePromiseState.Rejected, ePromiseState.Resolving));
-                    return;
+                    try {
+                        if (theValue === _thePromise || theValue === (_thePromise as any)[PROMISE_WRAPPER]) {
+                            // Promises/A+ 2.3.1: A promise cannot be resolved with itself (or the object wrapping it)
+                            throwTypeError(STR_PROMISE + ": chaining cycle detected");
+                        }
+
+                        // Promises/A+ 2.3.3.1: Only read the "then" property once, as it may be a getter
+                        thenFn = (theValue as any).then;
+                    } catch (e) {
+                        // Promises/A+ 2.3.3.2: If retrieving "then" throws, reject with the thrown error
+                        theState = ePromiseState.Rejected;
+                        theValue = e as any;
+                    }
+
+                    if (isFunction(thenFn)) {
+                        // Promises/A+ 2.3.3.3: Adopt the state of the thenable, only the first call of either
+                        // the resolve or reject function is used, all other calls are ignored
+                        let called = false;
+                        let _once = (settleFn: (value: any) => void) => {
+                            return (value: any) => {
+                                if (!called) {
+                                    called = true;
+                                    settleFn(value);
+                                }
+                            };
+                        };
+                        let rejectFn = _once(_createSettleIfFn(ePromiseState.Rejected, ePromiseState.Resolving));
+
+                        //#ifdef DEBUG
+                        _debugLog(_toString(), "Resolving");
+                        //#endif
+                        try {
+                            // Use the intrinsic call(), so a "then" function with a shadowed "call" property is still invoked
+                            Function.prototype.call.call(thenFn, theValue, _once(_createSettleIfFn(ePromiseState.Resolved, ePromiseState.Resolving)), rejectFn);
+                        } catch (e) {
+                            // Promises/A+ 2.3.3.3.4: If calling "then" throws, reject with the thrown error
+                            // unless the resolve or reject function has already been called
+                            rejectFn(e);
+                        }
+                        return;
+                    }
                 }
 
-                _state = newState;
+                _state = theState;
                 _hasResolved = true;
                 _settledValue = theValue;
                 //#ifdef DEBUG
                 _debugLog(_toString(), _strState());
                 //#endif
                 _processQueue();
-                if (!_handled && newState === ePromiseState.Rejected && !_unHandledRejectionHandler) {
+                if (!_handled && theState === ePromiseState.Rejected && !_unHandledRejectionHandler) {
                     //#ifdef DEBUG
                     _debugLog(_toString(), "Setting up unhandled rejection");
                     //#endif

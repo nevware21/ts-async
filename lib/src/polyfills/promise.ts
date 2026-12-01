@@ -11,6 +11,7 @@ import { createAsyncAllPromise, createAsyncAllSettledPromise, createAsyncAnyProm
 import { IPromise } from "../interfaces/IPromise";
 import { PromiseExecutor } from "../interfaces/types";
 import { IPromiseResult } from "../interfaces/IPromiseResult";
+import { PROMISE_WRAPPER } from "../internal/constants";
 
 const toStringTagSymbol: symbol = getKnownSymbol(WellKnownSymbols.toStringTag) as typeof Symbol.toStringTag;
 
@@ -213,6 +214,12 @@ export let PolyPromise = (/*#__PURE__*/(function () {
      */
     function PolyPromiseImpl<T>(executor: PromiseExecutor<T>) {
         this._$ = createAsyncPromise(executor);
+
+        // Identify this instance as the wrapper of the wrapped promise, so that resolving the wrapped promise
+        // with this instance (directly or via a thenable) is detected as a chaining cycle (Promises/A+ 2.3.1)
+        objDefineProp(this._$, PROMISE_WRAPPER, {
+            value: this
+        });
         if (toStringTagSymbol) {
             this[toStringTagSymbol] = "Promise";
         }
