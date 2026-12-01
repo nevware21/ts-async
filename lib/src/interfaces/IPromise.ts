@@ -39,6 +39,9 @@ export interface IPromise<T> extends PromiseLike<T>, Promise<T> {
      * Returns a string representation of the current state of the promise. The promise can be in one of four states.
      * <ul>
      * <li> <b>"pending"</b>: The promise is not yet in a completed state (neither "rejected"; or "resolved").</li>
+     * <li> <b>"resolving"</b>: The promise has been resolved with another promise (or thenable) and is following
+     * its state, like "pending" it is not yet in a completed state and will become "resolved" or "rejected"
+     * once the followed promise settles.</li>
      * <li> <b>"resolved"</b>: The promise is in the resolved state.</li>
      * <li> <b>"rejected"</b>: The promise is in the rejected state.</li>
      * </ul>

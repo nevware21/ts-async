@@ -1497,6 +1497,509 @@ function batchTests(testKey: string, definition: TestDefinition) {
         assert.equal(result, 21);
     });
 
+    describe("Promises/A+ 2.3 promise resolution procedure", () => {
+        function _getSettled(promise: PromiseLike<any>): PromiseLike<{ rejected: boolean, value: any }> {
+            return promise.then((value) => {
+                return { rejected: false, value: value };
+            }, (reason) => {
+                return { rejected: true, value: reason };
+            });
+        }
+
+        it("2.3.1: resolving a promise with itself rejects with a TypeError", async () => {
+            let resolveFn: (value: any) => void = null as any;
+            let promise = createNewPromise<any>((resolve) => {
+                resolveFn = resolve;
+            });
+
+            let settled = _getSettled(promise);
+            resolveFn(promise);
+
+            let result = await settled;
+            assert.equal(result.rejected, true, "Expected the promise to be rejected");
+            assert.ok(result.value instanceof TypeError, "Expected a TypeError - " + dumpObj(result.value));
+            // The native wrapper reports "resolved" once resolve() is called, so only check our implementations
+            if (checkChainedState) {
+                assert.equal(promise.state, "rejected");
+            }
+        });
+
+        it("2.3.1: returning the chained promise from its own handler rejects with a TypeError", async () => {
+            let resolveFn: (value: number) => void = null as any;
+            let source = createNewPromise<number>((resolve) => {
+                resolveFn = resolve;
+            });
+
+            let chained: IPromise<any> = source.then(() => {
+                return chained;
+            });
+
+            let settled = _getSettled(chained);
+            resolveFn(1);
+
+            let result = await settled;
+            assert.equal(result.rejected, true, "Expected the chained promise to be rejected");
+            assert.ok(result.value instanceof TypeError, "Expected a TypeError - " + dumpObj(result.value));
+        });
+
+        it("2.3.1: resolving with a thenable that resolves with the promise itself rejects with a TypeError", async () => {
+            let resolveFn: (value: any) => void = null as any;
+            let promise = createNewPromise<any>((resolve) => {
+                resolveFn = resolve;
+            });
+
+            let settled = _getSettled(promise);
+            resolveFn({
+                then: (resolve: (value: any) => void) => {
+                    resolve(promise);
+                }
+            });
+
+            let result = await settled;
+            assert.equal(result.rejected, true, "Expected the promise to be rejected - " + dumpObj(result.value));
+            assert.ok(result.value instanceof TypeError, "Expected a TypeError - " + dumpObj(result.value));
+            if (checkChainedState) {
+                assert.equal(promise.state, "rejected");
+            }
+        });
+
+        function _createCountingThenable(value: any) {
+            let counter = { reads: 0, thenable: {} as any };
+            // Non-enumerable getter variant, the #577 regression tests below cover a plain object literal getter
+            Object.defineProperty(counter.thenable, "then", {
+                get: () => {
+                    counter.reads++;
+                    return (resolve: (value: any) => void) => {
+                        resolve(value);
+                    };
+                },
+                enumerable: false
+            });
+
+            return counter;
+        }
+
+        it("2.3.3.1: the then property of a thenable is only read once when resolved from the executor", async () => {
+            let counter = _createCountingThenable(42);
+
+            let value = await createNewPromise<number>((resolve) => {
+                resolve(counter.thenable);
+            });
+
+            assert.equal(value, 42);
+            assert.equal(counter.reads, 1, "Expected the then property to only be read once");
+        });
+
+        it("2.3.3.1: the then property of a thenable is only read once when returned from a handler", async () => {
+            let counter = _createCountingThenable(42);
+
+            let value = await createNewPromise<number>((resolve) => {
+                resolve(1);
+            }).then(() => {
+                return counter.thenable;
+            });
+
+            assert.equal(value, 42);
+            assert.equal(counter.reads, 1, "Expected the then property to only be read once");
+        });
+
+        it("2.3.3.2: rejects when reading the then property throws from the executor", async () => {
+            let error = new Error("then getter failed");
+            let thenable = {
+                get then(): any {
+                    throw error;
+                }
+            };
+
+            let result = await _getSettled(createNewPromise((resolve) => {
+                resolve(thenable as any);
+            }));
+
+            assert.equal(result.rejected, true, "Expected the promise to be rejected");
+            assert.equal(result.value, error);
+        });
+
+        it("2.3.3.2: rejects when reading the then property throws from a deferred resolve, without throwing to the caller", async () => {
+            let error = new Error("then getter failed");
+            let thenable = {
+                get then(): any {
+                    throw error;
+                }
+            };
+
+            let resolveFn: (value: any) => void = null as any;
+            let promise = createNewPromise<any>((resolve) => {
+                resolveFn = resolve;
+            });
+
+            let settled = _getSettled(promise);
+            let thrown: any = null;
+            try {
+                resolveFn(thenable);
+            } catch (e) {
+                thrown = e;
+            }
+
+            assert.equal(thrown, null, "resolve() should not throw - " + dumpObj(thrown));
+            let result = await settled;
+            assert.equal(result.rejected, true, "Expected the promise to be rejected");
+            assert.equal(result.value, error);
+        });
+
+        it("2.3.3.2: ignores a re-entrant reject from a then getter, and rejects with the error the getter throws", async () => {
+            let resolveFn: (value: any) => void = null as any;
+            let rejectFn: (reason: any) => void = null as any;
+            let promise = createNewPromise<any>((resolve, reject) => {
+                resolveFn = resolve;
+                rejectFn = reject;
+            });
+
+            // Attach a handler before resolving (which is called synchronously by a sync promise)
+            let earlyResult = _getSettled(promise);
+            let stateInGetter: string | undefined;
+            resolveFn({
+                get then(): any {
+                    // The promise has already been resolved (with this thenable), so this must be ignored
+                    rejectFn("first");
+                    stateInGetter = promise.state;
+                    throw "second";
+                }
+            });
+
+            if (checkChainedState) {
+                assert.equal(stateInGetter, "resolving", "Expected the re-entrant reject to be ignored");
+            }
+
+            let lateResult = await _getSettled(promise);
+            let early = await earlyResult;
+            assert.equal(early.rejected, true, "Expected the early handler to see the rejection");
+            assert.equal(early.value, "second", "Expected the early handler to see the error thrown by the getter");
+            assert.equal(lateResult.rejected, true, "Expected the late handler to see the rejection");
+            assert.equal(lateResult.value, "second", "Expected the late handler to see the error thrown by the getter");
+        });
+
+        it("2.3.3.1: ignores a re-entrant resolve from a then getter, and adopts the state of the thenable", async () => {
+            let resolveFn: (value: any) => void = null as any;
+            let promise = createNewPromise<any>((resolve) => {
+                resolveFn = resolve;
+            });
+
+            // Attach a handler before resolving (which is called synchronously by a sync promise)
+            let earlyResult = _getSettled(promise);
+            let stateInGetter: string | undefined;
+            resolveFn({
+                get then(): any {
+                    // The promise has already been resolved (with this thenable), so this must be ignored
+                    resolveFn("first");
+                    stateInGetter = promise.state;
+                    return (resolve: (value: string) => void) => {
+                        resolve("second");
+                    };
+                }
+            });
+
+            if (checkChainedState) {
+                assert.equal(stateInGetter, "resolving", "Expected the re-entrant resolve to be ignored");
+            }
+
+            let lateResult = await _getSettled(promise);
+            let early = await earlyResult;
+            assert.equal(early.rejected, false, "Expected the early handler to see the resolved value - " + dumpObj(early.value));
+            assert.equal(early.value, "second", "Expected the early handler to see the value from the thenable");
+            assert.equal(lateResult.rejected, false, "Expected the late handler to see the resolved value - " + dumpObj(lateResult.value));
+            assert.equal(lateResult.value, "second", "Expected the late handler to see the value from the thenable");
+        });
+
+        it("2.3.3.3.2: rejects when the thenable's then() throws from the executor", async () => {
+            let error = new Error("bad thenable");
+            let promise = createNewPromise((resolve) => {
+                resolve({
+                    then: () => {
+                        throw error;
+                    }
+                } as any);
+            });
+
+            let result = await _getSettled(promise);
+            assert.equal(result.rejected, true, "Expected the promise to be rejected");
+            assert.equal(result.value, error);
+            // The native wrapper reports "resolved" once resolve() is called, so only check our implementations
+            if (checkChainedState) {
+                assert.equal(promise.state, "rejected");
+            }
+        });
+
+        it("2.3.3.3.2: rejects when the thenable's then() throws from a deferred resolve, without throwing to the caller", async () => {
+            let error = new Error("bad thenable");
+            let resolveFn: (value: any) => void = null as any;
+            let promise = createNewPromise<any>((resolve) => {
+                resolveFn = resolve;
+            });
+
+            let settled = _getSettled(promise);
+            let thrown: any = null;
+            try {
+                resolveFn({
+                    then: () => {
+                        throw error;
+                    }
+                });
+            } catch (e) {
+                thrown = e;
+            }
+
+            assert.equal(thrown, null, "resolve() should not throw - " + dumpObj(thrown));
+            let result = await settled;
+            assert.equal(result.rejected, true, "Expected the promise to be rejected");
+            assert.equal(result.value, error);
+        });
+
+        it("2.3.3.3.2: rejects when a thenable whose then() throws is returned from a handler", async () => {
+            let error = new Error("bad thenable");
+            let result = await _getSettled(createNewPromise((resolve) => {
+                resolve(1);
+            }).then(() => {
+                return {
+                    then: () => {
+                        throw error;
+                    }
+                } as any;
+            }));
+
+            assert.equal(result.rejected, true, "Expected the promise to be rejected");
+            assert.equal(result.value, error);
+        });
+
+        it("2.3.3.3.3: only the first call of the thenable's resolve or reject is used", async () => {
+            let slowThenable = {
+                then: (resolve: (value: string) => void) => {
+                    scheduleTimeout(() => {
+                        resolve("first");
+                    }, 10);
+                }
+            };
+
+            let result = await _getSettled(createNewPromise((resolve) => {
+                resolve({
+                    then: (resolve: (value: any) => void, reject: (reason: any) => void) => {
+                        resolve(slowThenable);
+                        resolve("second");
+                        reject(new Error("third"));
+                    }
+                } as any);
+            }));
+
+            assert.equal(result.rejected, false, "Expected the promise to be resolved - " + dumpObj(result.value));
+            assert.equal(result.value, "first");
+        });
+
+        function _createShadowedCallThenable(value: any) {
+            let thenable: any = {};
+            let thenFn: any = function (this: any, resolve: (value: any) => void) {
+                // Promises/A+ 2.3.3.3: then() must be called with the thenable as "this"
+                resolve(this === thenable ? value : "unexpected this");
+            };
+
+            // Shadow the inherited Function.prototype.call
+            thenFn.call = null;
+            thenable.then = thenFn;
+
+            return thenable;
+        }
+
+        it("2.3.3.3: calls then() with the thenable as this when its call property is shadowed, resolved from the executor", async () => {
+            let result = await _getSettled(createNewPromise((resolve) => {
+                resolve(_createShadowedCallThenable(42));
+            }));
+
+            assert.equal(result.rejected, false, "Expected the promise to be resolved - " + dumpObj(result.value));
+            assert.equal(result.value, 42);
+        });
+
+        it("2.3.3.3: calls then() with the thenable as this when its call property is shadowed, returned from a handler", async () => {
+            let result = await _getSettled(createNewPromise((resolve) => {
+                resolve(1);
+            }).then(() => {
+                return _createShadowedCallThenable(42);
+            }));
+
+            assert.equal(result.rejected, false, "Expected the chained promise to be resolved - " + dumpObj(result.value));
+            assert.equal(result.value, 42);
+        });
+
+        it("2.3.3.3.4: ignores an exception thrown by then() after it has called resolve", async () => {
+            let result = await _getSettled(createNewPromise((resolve) => {
+                resolve({
+                    then: (resolve: (value: number) => void) => {
+                        resolve(42);
+                        throw new Error("ignored");
+                    }
+                } as any);
+            }));
+
+            assert.equal(result.rejected, false, "Expected the promise to be resolved - " + dumpObj(result.value));
+            assert.equal(result.value, 42);
+        });
+
+        // Creates a promise which is following another (still pending) promise via the executor's resolve() and
+        // another via a then() handler that returns it, so that both are in the "resolving" state.
+        async function _createFollowers() {
+            let followed: { promise: IPromise<number>, resolve: (value: number) => void, reject: (reason: any) => void } = {
+                promise: null as any,
+                resolve: null as any,
+                reject: null as any
+            };
+            followed.promise = createNewPromise<number>((resolve, reject) => {
+                followed.resolve = resolve;
+                followed.reject = reject;
+            });
+
+            let fromExecutor = createNewPromise<number>((resolve) => {
+                resolve(followed.promise as any);
+            });
+
+            let handlerRan: () => void = null as any;
+            let handlerCalled = new Promise<void>((resolve) => {
+                handlerRan = resolve;
+            });
+
+            let fromHandler = createResolvedPromise(1).then(() => {
+                handlerRan();
+                return followed.promise;
+            });
+
+            // Wait for the handler to have run (and returned the followed promise) for the async implementations
+            await handlerCalled;
+            if (checkChainedState) {
+                assert.equal(followed.promise.state, "pending", "Expecting the followed promise to be waiting (pending)");
+                assert.equal(fromExecutor.state, "resolving", "Expecting the promise to be resolving while following another promise");
+                assert.equal(fromHandler.state, "resolving", "Expecting the chained promise to be resolving while following another promise");
+            }
+
+            return { followed, fromExecutor, fromHandler };
+        }
+
+        it("2.3.2: a promise following another pending promise moves from resolving to resolved", async () => {
+            let { followed, fromExecutor, fromHandler } = await _createFollowers();
+
+            followed.resolve(42);
+            assert.equal(await fromExecutor, 42);
+            assert.equal(await fromHandler, 42);
+            if (checkChainedState) {
+                assert.equal(fromExecutor.state, "resolved");
+                assert.equal(fromHandler.state, "resolved");
+            }
+        });
+
+        it("2.3.2: a promise following another pending promise moves from resolving to rejected", async () => {
+            let { followed, fromExecutor, fromHandler } = await _createFollowers();
+            let error = new Error("followed rejected");
+
+            followed.reject(error);
+            let executorResult = await _getSettled(fromExecutor);
+            let handlerResult = await _getSettled(fromHandler);
+            assert.equal(executorResult.rejected, true, "Expected the promise to be rejected");
+            assert.equal(executorResult.value, error);
+            assert.equal(handlerResult.rejected, true, "Expected the chained promise to be rejected");
+            assert.equal(handlerResult.value, error);
+            if (checkChainedState) {
+                assert.equal(fromExecutor.state, "rejected");
+                assert.equal(fromHandler.state, "rejected");
+            }
+        });
+
+        it("2.2.7.4: a thenable rejection reason is passed through unchanged when there is no rejection handler", async () => {
+            let reason = {
+                then: (resolve: (value: string) => void) => {
+                    resolve("adopted");
+                }
+            };
+
+            let result = await _getSettled(createRejectedPromise<any>(reason).then((value) => {
+                return value;
+            }));
+
+            assert.equal(result.rejected, true, "Expected the chained promise to be rejected - " + dumpObj(result.value));
+            assert.ok(result.value === reason, "Expected the original thenable as the rejection reason");
+        });
+    });
+
+    // Regression tests mirroring the reproduction steps from https://github.com/nevware21/ts-async/issues/577
+    describe("#577 regression - thenable resolution", () => {
+        it("a thenable whose then() throws rejects with the thrown error (expected 'rejected: bad thenable')", async () => {
+            const bad = {
+                then() {
+                    throw new Error("bad thenable");
+                }
+            };
+
+            let result = await createNewPromise((resolve) => resolve(bad as any)).then(
+                () => "fulfilled",
+                (e) => "rejected: " + e.message);
+
+            assert.equal(result, "rejected: bad thenable");
+        });
+
+        // A synchronous promise runs the then() handler immediately (before "p" is assigned), so the handler returns
+        // undefined rather than "p" and no chaining cycle is created, the 2.3.1 tests cover sync self resolution.
+        if (testKey !== "sync") {
+            it("a promise resolved with itself rejects with a TypeError (expected 'self: rejected TypeError')", async () => {
+                let p: IPromise<any> = null as any;
+                p = createResolvedPromise(1).then(() => p);
+
+                let result = await p.then(
+                    () => "self: fulfilled",
+                    (e) => "self: rejected " + e.constructor.name);
+
+                assert.equal(result, "self: rejected TypeError");
+            });
+        }
+
+        it("the then getter of a returned thenable is only read once (expected 'then getter reads: 1')", async () => {
+            let reads = 0;
+            const counting = {
+                get then() {
+                    reads++;
+                    return (resolve: (value: string) => void) => {
+                        resolve("ok");
+                    };
+                }
+            };
+
+            let result = await createResolvedPromise(1).then(() => counting as any).then(
+                (value) => "then getter reads: " + reads + " - " + value);
+
+            if (_isDebugCodeActive()) {
+                // The DEBUG only "Handling Result" log serializes the returned thenable (dumpObj -> JSON.stringify), which
+                // reads the (enumerable) getter one additional time, this code is removed from release builds
+                assert.oneOf(result, ["then getter reads: 1 - ok", "then getter reads: 2 - ok"]);
+            } else {
+                assert.equal(result, "then getter reads: 1 - ok");
+            }
+        });
+    });
+
+    /**
+     * Identifies whether the DEBUG only code (`//#ifdef DEBUG`) is active, which is the case when the tests
+     * are run directly against the source (i.e. via the IDE) without first running the "test" preprocessing
+     */
+    function _isDebugCodeActive(): boolean {
+        let logged = false;
+        setPromiseDebugState(true, () => {
+            logged = true;
+        });
+
+        // Any promise creation logs its execution when the DEBUG code is active
+        createSyncPromise((resolve) => {
+            resolve(1);
+        });
+
+        // Restore the debug state (without a logger) used by the tests
+        setPromiseDebugState(true);
+
+        return logged;
+    }
+
     describe("createAllPromise", () => {
         it("check create all with nothing", async () => {
             let promise = createAllPromise([]);
