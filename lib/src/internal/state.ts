@@ -22,6 +22,9 @@ export const enum ePromiseState {
 /**
  * @ignore -- Don't include in the generated documentation
  * @internal
+ * The externally visible state names, a promise that is following (adopting) the state of another
+ * thenable is reported as "resolving", like "pending" it has not yet settled and will move to either
+ * "resolved" or "rejected" once the followed thenable settles.
  */
 export const STRING_STATES: string[] = [
     "pending", "resolving", "resolved", REJECTED
