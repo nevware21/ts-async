@@ -54,7 +54,8 @@ describe("Validate setDisableFakeTimersDetection()", () => {
         // was scheduled via the (fake) setTimeout, which only fires once the clock is ticked.
         await Promise.resolve();
         await Promise.resolve();
-        assert.equal(promise.state, "pending", "Expecting the chain to still be waiting on the fake timer");
+        // The chain is still waiting, either "pending" or "resolving" (following the next link in the chain)
+        assert.oneOf(promise.state, ["pending", "resolving"], "Expecting the chain to still be waiting on the fake timer");
 
         // Drain every (possibly repeatedly re-scheduled) fake 0ms timeout hop
         await clock.runAllAsync();
@@ -88,7 +89,7 @@ describe("Validate setDisableFakeTimersDetection()", () => {
 
         await Promise.resolve();
         await Promise.resolve();
-        assert.equal(promise.state, "pending", "Expecting detection to be re-enabled, so the chain is stuck on the fake timer");
+        assert.oneOf(promise.state, ["pending", "resolving"], "Expecting detection to be re-enabled, so the chain is stuck on the fake timer");
 
         await clock.runAllAsync();
 
@@ -110,7 +111,7 @@ describe("Validate setDisableFakeTimersDetection()", () => {
 
         await Promise.resolve();
         await Promise.resolve();
-        assert.equal(promise2.state, "pending", "Expecting a falsy value to re-enable detection, same as passing false");
+        assert.oneOf(promise2.state, ["pending", "resolving"], "Expecting a falsy value to re-enable detection, same as passing false");
 
         await clock.runAllAsync();
         assert.equal(promise2.state, "resolved");

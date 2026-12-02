@@ -63,7 +63,8 @@ describe("Validate synchronous promise chain depth guard", () => {
 
         // With such a small configured depth the guard should have forced at least one
         // microtask hop before the whole chain could complete synchronously.
-        assert.equal(promise.state, "pending", "Expecting the chain to not have completed synchronously");
+        // The chain has not completed, either "pending" or "resolving" (following the next link in the chain)
+        assert.oneOf(promise.state, ["pending", "resolving"], "Expecting the chain to not have completed synchronously");
 
         let result = await promise;
         assert.equal(result, 20, "Expecting the final value to be the last resolved value");
