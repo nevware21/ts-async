@@ -2,6 +2,11 @@
 
 ## Changelog
 
+
+# v0.7.0 Dec 3rd, 2026
+
+## Changelog
+
 - [#527](https://github.com/nevware21/ts-async/pull/527) [Feature] Add `setMaxSyncPromiseChainDepth` to cap synchronous promise chain depth
   - New exported function `setMaxSyncPromiseChainDepth(maxDepth?: number)` allows configuring the maximum number of synchronous `.then()` continuations that may execute in a single turn before the chain is deferred via a microtask hop. Defaults to 200.
   - **Behavior change**: deep synchronous promise chains (longer than the configured max depth) will yield asynchronously once the limit is exceeded, meaning a `createSyncPromise`/`createSyncResolvedPromise` chain may remain pending temporarily for very deep/recursive chains.
@@ -9,11 +14,21 @@
 - [#528](https://github.com/nevware21/ts-async/pull/528) [BUG] Fix unbounded loop in timeout normalization and long-chain timeout propagation
   - `_normalizeTimeoutValue` unwrapped nested array timeout values with no iteration cap; a self-referential array (e.g. `const a: any[] = []; a[0] = a;`) passed as a timeout would loop forever. The unwrap loop is now capped at 5 iterations, falling back to the default timeout if no numeric value is found within that bound.
   - `createAsyncPromise` was re-wrapping the raw (potentially array) timeout as the chained promise's additional args on every `then()`/`catch()`/`finally()` link, growing an extra array-nesting level per link. Combined with the new depth cap this silently dropped an explicit timeout after ~5-6 chained calls. Fixed by normalizing the timeout once before it is stored, matching the existing `createIdlePromise` pattern, so nesting never exceeds one level regardless of chain length.
-- [Feature] Add `setDisableFakeTimersDetection` to allow opting out of Sinon fake-timer fingerprinting
+- [#532](https://github.com/nevware21/ts-async/pull/532) [Feature] Add `setDisableFakeTimersDetection` to allow opting out of Sinon fake-timer fingerprinting
   - New exported function `setDisableFakeTimersDetection(disable?: boolean)` allows a consumer to force the library's internal Sinon-fake-timer detection (a patched `setTimeout.clock` fingerprint used to decide whether deferred continuations use a `0ms` timeout or a microtask) to always report "not present", so deferred work always uses a real microtask.
   - Default behavior (detection enabled) is unchanged when never called, or called with `undefined`. Any other value is coerced via `!!`.
   - See [Fake Timer Detection](./docs/README.md#fake-timer-detection) for full details and side effects.
+- [#577](https://github.com/nevware21/ts-async/issues/577) [BUG] Follow the Promises/A+ 2.3 resolution procedure when resolving thenables ([#579](https://github.com/nevware21/ts-async/pull/579))
+  - Fixes async, idle and sync promises and `PolyPromise` never settling when a thenable's `then()` threw or when a promise was resolved with itself.
+  - Resolving a promise with itself now rejects with a `TypeError` ("chaining cycle detected") instead of staying pending forever, this includes resolving a `PolyPromise` with itself.
+  - A thenable whose `then` getter or `then()` call throws now rejects the promise with the thrown error, and `resolve()` no longer throws back to its caller.
+  - The `then` property of a thenable is now read only once, and only the first call to the resolve or reject functions passed to a thenable's `then()` is used.
+  - **Behavior change**: a rejection reason that is itself a thenable now passes unchanged through `then()` when there is no rejection handler, previously the thenable was adopted and the rejection could become a fulfillment.
+  - **Behavior change**: a promise returned by `then()` that is following a promise returned from its handler now reports its `state` as "resolving" (an unsettled state that moves to "resolved" or "rejected") instead of "pending".
+- [#580](https://github.com/nevware21/ts-async/pull/580) [CHORE] Update the minimum `@nevware21/ts-utils` version from 0.15.0 to 0.20.1
+  - There are no ts-async source changes, but as ts-utils 0.20.x is larger the full zipped bundle grows by about 0.8 kB.
 
+For full details see [v0.6.1...v0.7.0](https://github.com/nevware21/ts-async/compare/0.6.1...0.7.0)
 
 # v0.6.1 May 31st, 2026
 
@@ -23,7 +38,7 @@
   - /* #__PURE__*/ annotations in the published ESM/ES5 bundles are positioned inside the wrapping parentheses, between the open paren and the annotated expression. Rolldown, used by Vite 8 cannot associate the annotation with the expression that follows it, so the annotation is silently ignored and dead-code elimination does not kick in for the affected values.
 - [#516](https://github.com/nevware21/ts-async/pull/516) [TASK] Update changelog
 
-For full details see [v0.6.0...v0.6.1](https://github.com/nevware21/ts-async/compare/v0.6.0...v0.6.1)
+For full details see [v0.6.0...v0.6.1](https://github.com/nevware21/ts-async/compare/0.6.0...0.6.1)
 
 # v0.6.0 May 30th, 2026
 
@@ -44,7 +59,7 @@ For full details see [v0.6.0...v0.6.1](https://github.com/nevware21/ts-async/com
 - [#450](https://github.com/nevware21/ts-async/pull/450) [CHORE] Bump `@nevware21` components to latest recommended versions
 - [#430](https://github.com/nevware21/ts-async/pull/430) [TEST] Replace `chai` with `@nevware21/tripwire` for assertion testing
 
-For full details see [v0.5.5...v0.6.0](https://github.com/nevware21/ts-async/compare/v0.5.5...v0.6.0)
+For full details see [v0.5.5...v0.6.0](https://github.com/nevware21/ts-async/compare/0.5.5...0.6.0)
 
 # v0.5.5 Jan 5th, 2026
 
@@ -57,7 +72,7 @@ For full details see [v0.5.5...v0.6.0](https://github.com/nevware21/ts-async/com
   - This fixes karma-typescript parser error: "Unexpected token (197:30)" in @sinonjs/samsam v8.0.3
   - Now uses @sinonjs/samsam v7.0.1 which is compatible with the karma-typescript parser
 
-For full details see [v0.5.4...v0.5.5](https://github.com/nevware21/ts-async/compare/v0.5.4...v0.5.5)
+For full details see [v0.5.4...v0.5.5](https://github.com/nevware21/ts-async/compare/0.5.4...0.5.5)
 
 # v0.5.4 Dec 14th, 2024
 
