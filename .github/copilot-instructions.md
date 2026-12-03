@@ -93,7 +93,7 @@ Update the recommended version range in the Quickstart section:
 
 - {unreleased changes preserved exactly as written}
 
-For full details see [v{prev-version}...v{new-version}](https://github.com/nevware21/ts-async/compare/v{prev-version}...v{new-version})
+For full details see [v{prev-version}...v{new-version}](https://github.com/nevware21/ts-async/compare/{prev-version}...{new-version})
 
 # v{prev-version} ...
 ```
@@ -101,7 +101,7 @@ For full details see [v{prev-version}...v{new-version}](https://github.com/nevwa
 **Important CHANGELIST.md rules:**
 - Only include significant changes (features, bugs, important dependency updates)
 - If there are listed unreleased items, include them exactly as-is — do not summarize or reduce them
-- Always add a `For full details see [v{prev-version}...v{new-version}](...)` comparison link using the GitHub compare URL
+- Always add a `For full details see [v{prev-version}...v{new-version}](...)` comparison link using the GitHub compare URL (release tags do not have a `v` prefix, so the URL must not include it)
 - Leave the `# Unreleased` section empty (with `## Changelog`) above the new version section for future changes
 
 ### Example CHANGELIST.md After a Release
@@ -132,7 +132,7 @@ After releasing as `v0.5.6`:
 - [#123](https://github.com/nevware21/ts-async/issues/123) [Feature] Some new feature
 - [#124](https://github.com/nevware21/ts-async/issues/124) [Bug] Fixed something
 
-For full details see [v0.5.5...v0.5.6](https://github.com/nevware21/ts-async/compare/v0.5.5...v0.5.6)
+For full details see [v0.5.5...v0.5.6](https://github.com/nevware21/ts-async/compare/0.5.5...0.5.6)
 
 # v0.5.5 Jan 5th, 2026
 ...
