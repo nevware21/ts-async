@@ -94,6 +94,8 @@ This library plans to maintain ES5 compatibility for all versions of v0.x and v1
 
 ### TypeScript Type Definitions
 
+The published type definitions support TypeScript 3.6 and later. TypeScript 4.5 and later use `dist/types/ts-async.d.ts`. Earlier versions are given `dist/types-ts4.4/ts-async.d.ts` through the `typesVersions` field in `package.json`: the same types, except that TypeScript's built-in `Awaited` type, added in TypeScript 4.5, is replaced by a local type that unwraps only one level of promise.
+
 The published type definitions (`.d.ts`) include a `/// <reference lib="es2018" />` directive. This means TypeScript will automatically load ES2018 type definitions when consuming this package. This is a **type-level requirement only** — no ES2018 runtime features are needed because the library provides its own internal polyfills/shims for environments that lack them.
 
 If your project explicitly sets `"lib"` in `tsconfig.json`, ensure it includes at least `"es2018"` (or the individual libs `"es2015.promise"` and `"es2018.asynciterable"`):
