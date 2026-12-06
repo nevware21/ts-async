@@ -9,7 +9,7 @@
 import {
     arrSlice, dumpObj, getKnownSymbol, hasSymbol, isFunction, isPromiseLike, isUndefined,
     throwTypeError, WellKnownSymbols, objToString, scheduleTimeout, ITimerHandler, getWindow, isNode,
-    getGlobal, objDefine, objDefineProp, iterForOf, isIterable, isArray, arrForEach, createCachedValue,
+    getGlobal, objDefine, objDefineProp, iterForOf, isIterable, isArray, isMap, isSet, createCachedValue,
     ICachedValue, safe, getInst, createCustomError, isObject
 } from "@nevware21/ts-utils";
 import { doAwait, doAwaitResponse } from "./await";
@@ -73,6 +73,25 @@ function _getCaller(prefix: string, start: number) {
     return null;
 }
 //#endif
+
+/**
+ * @internal
+ * @ignore
+ * Calls `processItem` for each item of the input, in order, reading it as `Promise.all()` and the other
+ * combinators do: every item is passed, whatever its value, and a hole in a sparse array is passed as
+ * `undefined`. A `Map` or `Set` is also accepted on runtimes without `Symbol.iterator`, where ts-utils'
+ * `iterForOf` reads its entries.
+ * @param input - The array or iterable of items (promises and / or values)
+ * @param processItem - The function to call for each item, with the item and its index
+ * @throws TypeError if the input is not an array or an iterable
+ */
+function _forEachItem(input: any, processItem: (item: any, idx: number) => void) {
+    if (isArray(input) || isIterable(input) || isMap(input) || isSet(input)) {
+        iterForOf(input, processItem);
+    } else {
+        throwTypeError("Input is not an iterable");
+    }
+}
 
 /*#__NO_SIDE_EFFECTS__*/
 function _createAggregationError(values: any[]) {
@@ -431,17 +450,17 @@ export function _createAllPromise(newPromise: PromiseCreatorFn): <T>(input: Iter
                 let values = [] as any;
                 let pending = 1;            // Prefix to 1 so we finish iterating over all of the input promises first
 
-                iterForOf(input, (item, idx) => {
-                    if (item) {
-                        pending++;
-                        doAwait(item, (value) => {
-                            // Set the result values
-                            values[idx] = value;
-                            if (--pending === 0) {
-                                resolve(values);
-                            }
-                        }, reject);
-                    }
+                // Every item is awaited, whatever its value, so each result is placed at its input's index:
+                // doAwait() passes a value that is not a promise straight to the callback
+                _forEachItem(input, (item, idx) => {
+                    pending++;
+                    doAwait(item, (value) => {
+                        // Set the result values
+                        values[idx] = value;
+                        if (--pending === 0) {
+                            resolve(values);
+                        }
+                    }, reject);
                 });
 
                 // Now decrement the pending so that we finish correctly
@@ -550,13 +569,7 @@ export function _createAllSettledPromise(newPromise: PromiseCreatorFn, ..._args:
 
             try {
 
-                if (isArray(input)) {
-                    arrForEach(input, processItem);
-                } else if (isIterable(input)) {
-                    iterForOf(input, processItem);
-                } else {
-                    throwTypeError("Input is not an iterable");
-                }
+                _forEachItem(input, processItem);
 
                 // Now decrement the pending so that we finish correctly
                 pending--;
@@ -607,13 +620,7 @@ export function  _createRacePromise(newPromise: PromiseCreatorFn, ..._args: any[
             }
 
             try {
-                if (isArray(input)) {
-                    arrForEach(input, processItem);
-                } else if (isIterable(input)) {
-                    iterForOf(input, processItem);
-                } else {
-                    throwTypeError("Input is not an iterable");
-                }
+                _forEachItem(input, processItem);
 
             } catch (e) {
                 reject(e);
@@ -662,13 +669,7 @@ export function  _createAnyPromise(newPromise: PromiseCreatorFn, ..._args: any[]
             }
 
             try {
-                if (isArray(input)) {
-                    arrForEach(input, processItem);
-                } else if (isIterable(input)) {
-                    iterForOf(input, processItem);
-                } else {
-                    throwTypeError("Input is not an iterable");
-                }
+                _forEachItem(input, processItem);
 
                 // Now decrement the pending so that we finish correctly
                 pending--;
