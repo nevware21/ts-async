@@ -47,6 +47,13 @@
     "module": "dist/es5/mod/ts-async.js",
     "esnext": "dist/es6/mod/ts-async.js",
     "types": "dist/types/ts-async.d.ts",
+    "typesVersions": {
+        "<4.5": {
+            "dist/types/*": [
+                "dist/types-ts4.4/*"
+            ]
+        }
+    },
     "repository": {
         "type": "git",
         "url": "https://github.com/nevware21/ts-async.git"
@@ -79,7 +86,7 @@
         "cleanBuild": "npm run clean && npm run rebuild && npm run docs",
         "docs": "cd .. && npx typedoc",
         "rush-update": "rush update --recheck --purge --full",
-        "dtsgen": "api-extractor run --local --verbose && node scripts/setTsReferences.js",
+        "dtsgen": "api-extractor run --local --verbose && node scripts/setTsReferences.js && node scripts/createTs44Types.js",
         "preproc": "ts-preproc -C ../preproc.json -R .."
     },
     "dependencies": {

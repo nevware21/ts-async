@@ -14,7 +14,7 @@
         "declaration": false,
         "outDir": "./build/base",
         "allowSyntheticDefaultImports": true,
-        "removeComments": true
+        "removeComments": false
     },
     "include": [
         "./src/**/*.ts"

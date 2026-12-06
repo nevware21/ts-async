@@ -11,7 +11,7 @@ import { _createAllPromise, _createAllSettledPromise, _createAnyPromise, _create
 import { IPromise } from "../interfaces/IPromise";
 import { ePromiseState, STRING_STATES } from "../internal/state";
 import { PromiseExecutor } from "../interfaces/types";
-import { dumpObj, isFunction, objDefineProp, throwTypeError, getInst, ICachedValue, createCachedValue, safe } from "@nevware21/ts-utils";
+import { isFunction, objDefineProp, throwTypeError, getInst, ICachedValue, createCachedValue, safe } from "@nevware21/ts-utils";
 import { STR_PROMISE } from "../internal/constants";
 import { IPromiseResult } from "../interfaces/IPromiseResult";
 
@@ -108,8 +108,11 @@ export function createNativePromise<T>(executor: PromiseExecutor<T>, timeout?: n
         return createAsyncPromise(executor);
     }
 
+    // Check the executor here, so a bad one throws synchronously as `new Promise()` does: the native
+    // constructor is passed the wrapper below, so it would only reject the promise. The message names
+    // the type, as formatting the value would add dumpObj() to every bundle that creates a promise.
     if (!isFunction(executor)) {
-        throwTypeError(STR_PROMISE + ": executor is not a function - " + dumpObj(executor));
+        throwTypeError(STR_PROMISE + ": executor is not a function - " + typeof executor);
     }
 
     let _state = ePromiseState.Pending;
