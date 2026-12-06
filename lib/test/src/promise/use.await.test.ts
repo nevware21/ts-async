@@ -31,6 +31,20 @@ function _expectException(cb: () => void, message: string) {
     }
 }
 
+async function _expectTypeErrorRejection(promise: PromiseLike<any>, name: string) {
+    let fulfilled = false;
+    let rejection: any = null;
+    try {
+        await promise;
+        fulfilled = true;
+    } catch (e) {
+        rejection = e;
+    }
+
+    assert.ok(!fulfilled, "Expected the promise for " + name + " to be rejected");
+    assert.ok(rejection instanceof TypeError, "Expected the promise for " + name + " to be rejected with a TypeError, not [" + dumpObj(rejection) + "]");
+}
+
 let _unhandledEvents: any[] = [];
 function _unhandledrejection(event: any) {
     let prefix = "";
@@ -2190,6 +2204,44 @@ function batchTests(testKey: string, definition: TestDefinition) {
                 assert.equal(e, "Rejected");
             }
         });
+
+        it("should resolve falsy values that are not promises in their place (#588)", async () => {
+            let values = await createAllPromise([ createResolvedPromise(1), 0, false, "", null, undefined, 7 ] as any);
+
+            assert.equal(values.length, 7, "Every input element should have a result");
+            assert.deepEqual(Object.keys(values), [ "0", "1", "2", "3", "4", "5", "6" ], "No result should be a hole");
+            assert.deepEqual(values, [ 1, 0, false, "", null, undefined, 7 ] as any[]);
+        });
+
+        it("should keep a falsy value at the end of the input (#588)", async () => {
+            let values = await createAllPromise([ createResolvedPromise(1), 0 ] as any);
+
+            assert.equal(values.length, 2, "The falsy value at the end should have a result");
+            assert.deepEqual(values, [ 1, 0 ] as any[]);
+        });
+
+        it("should resolve an input with no promises", async () => {
+            let values = await createAllPromise([ 0, false, 42 ] as any);
+
+            assert.deepEqual(values, [ 0, false, 42 ] as any[]);
+        });
+
+        it("should resolve a hole in a sparse array as undefined", async () => {
+            let input: any[] = [ createResolvedPromise(1) ];
+            input[2] = 3;
+
+            let values = await createAllPromise(input);
+
+            assert.equal(values.length, 3, "Every input element should have a result");
+            assert.deepEqual(Object.keys(values), [ "0", "1", "2" ], "The hole should have a result");
+            assert.deepEqual(values, [ 1, undefined, 3 ] as any[]);
+        });
+
+        it("should resolve the items of a Set in their order", async () => {
+            let values = await createAllPromise(new Set<any>([ createResolvedPromise(1), 0, "two" ]));
+
+            assert.deepEqual(values, [ 1, 0, "two" ] as any[]);
+        });
     });
     
     describe("createAllSettledPromise with Array", () => {
@@ -2247,6 +2299,21 @@ function batchTests(testKey: string, definition: TestDefinition) {
                     }, 0)
                 })
             ]);
+        });
+
+        it("should settle a hole in a sparse array as fulfilled with undefined", async () => {
+            let input: any[] = [ createResolvedPromise(1) ];
+            input[2] = 3;
+
+            let values = await createAllSettledPromise(input);
+
+            assert.equal(values.length, 3, "Every input element should have a result");
+            assert.deepEqual(Object.keys(values), [ "0", "1", "2" ], "The hole should have a result");
+            assert.deepEqual(values, [
+                { status: "fulfilled", value: 1 },
+                { status: "fulfilled", value: undefined },
+                { status: "fulfilled", value: 3 }
+            ] as any[]);
         });
     });
 
@@ -2451,6 +2518,15 @@ function batchTests(testKey: string, definition: TestDefinition) {
 
             // Wait for the slowest promise to resolve so that it doesn't cause an unhandled rejection later
             await createTimeoutPromise(200, true);
+        });
+
+        it("should settle with undefined when a hole in a sparse array comes first", async () => {
+            let input: any[] = [];
+            input[1] = createResolvedPromise(2);
+
+            let value = await createRacePromise(input);
+
+            assert.equal(value, undefined, "The hole is read as undefined, which settles first");
         });
     });
 
@@ -2687,6 +2763,30 @@ function batchTests(testKey: string, definition: TestDefinition) {
                     "Expected the promise to be rejected with the contained exception - " + dumpObj(e));
             }
         });
+
+        it("should fulfill with undefined when a hole in a sparse array comes first", async () => {
+            let input: any[] = [];
+            input[1] = createResolvedPromise(2);
+
+            let value = await createAnyPromise(input);
+
+            assert.equal(value, undefined, "The hole is read as undefined, which fulfills first");
+        });
+    });
+
+    describe("input that is not iterable", () => {
+        async function _checkRejectsNotIterable(creator: (input: any) => PromiseLike<any>) {
+            await _expectTypeErrorRejection(creator(undefined), "undefined");
+            await _expectTypeErrorRejection(creator(null), "null");
+            await _expectTypeErrorRejection(creator(42), "a number");
+            await _expectTypeErrorRejection(creator({}), "an object");
+            await _expectTypeErrorRejection(creator(createIterator<number>({ n: () => true })), "an iterator that is not iterable");
+        }
+
+        it("createAllPromise rejects with a TypeError", () => _checkRejectsNotIterable(createAllPromise));
+        it("createAllSettledPromise rejects with a TypeError", () => _checkRejectsNotIterable(createAllSettledPromise));
+        it("createRacePromise rejects with a TypeError", () => _checkRejectsNotIterable(createRacePromise));
+        it("createAnyPromise rejects with a TypeError", () => _checkRejectsNotIterable(createAnyPromise));
     });
 
     describe("createAnyPromise with Iterator", () => {
