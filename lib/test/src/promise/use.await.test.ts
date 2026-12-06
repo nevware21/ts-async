@@ -322,6 +322,24 @@ function batchTests(testKey: string, definition: TestDefinition) {
         }, " is not a function");
     });
 
+    it("Test promise with an invalid resolver throws a TypeError synchronously", () => {
+        arrForEach([ undefined, null, "Hello World", false, 42, {} ], (executor) => {
+            let thrown: any = null;
+            try {
+                createNewPromise(executor as any);
+            } catch (e) {
+                thrown = e;
+            }
+
+            assert.ok(thrown instanceof TypeError, "Expected a TypeError to be thrown for a [" + typeof executor + "] executor, not [" + dumpObj(thrown) + "]");
+            if (testKey !== "system") {
+                // The message names the type of the value, without formatting the value itself (#586)
+                assert.ok(thrown.message.indexOf("executor is not a function - " + typeof executor) !== -1,
+                    "Expected the message to name the type [" + typeof executor + "], not [" + thrown.message + "]");
+            }
+        });
+    });
+
     it("Test clearing the default promise creator", async () => {
         setCreatePromiseImpl(null as any);
         let promise = createPromise((resolve) => {
