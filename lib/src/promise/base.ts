@@ -401,7 +401,7 @@ export function _createPromise<T>(newPromise: PromiseCreatorFn, processor: Promi
 
     (function _initialize() {
         if (!isFunction(executor)) {
-            throwTypeError(STR_PROMISE + ": executor is not a function - " + dumpFnObj(executor));
+            throwTypeError(STR_PROMISE + ": executor is not a function - " + typeof executor);
         }
 
         const _rejectFn = _createSettleIfFn(ePromiseState.Rejected, ePromiseState.Pending);
