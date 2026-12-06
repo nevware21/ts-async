@@ -72,6 +72,7 @@
         "preproc-restore": "ts-preproc-restore -c ./preproc.json",
         "size": "size-limit",
         "size-check": "node lib/test/bundle-size-check.js && node lib/test/bundle-pure-annotations-check.js",
+        "types-compat-check": "node lib/test/types-compat-check.js",
         "link-check": "node lib/test/readme-links-check.mjs",
         "readme-link-check": "npm run docs && npm run link-check"
     },

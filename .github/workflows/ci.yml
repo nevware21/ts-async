@@ -54,5 +54,8 @@ jobs:
     - name: Bundle Size Checks
       run: npm run size-check
 
+    - name: TypeScript Versions Check
+      run: npm run types-compat-check
+
     - name: Docs link check
       run: npm run readme-link-check
