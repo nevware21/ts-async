@@ -100,10 +100,15 @@ export function createAllPromise(input: any, timeout?: number): IPromise<any> {
 }
 
 /**
- * Returns a single asynchronous Promise instance that is already resolved with the given value. If the value passed is
- * a promise then that promise is returned instead of creating a new asynchronous promise instance.
- * If a new instance is returned then any chained operations will execute __asynchronously__ using the optional
- * timeout value to schedule when the chained items will be executed.(eg. `then()`; `finally()`).
+ * Returns a promise resolved with the given value: if the value is a promise (a native `Promise`, or an object or
+ * function with `then()`, `catch()` and `finally()` functions) it is returned unchanged; if it is any other thenable a new
+ * promise instance of the current promise implementation (see {@link setCreatePromiseImpl}) follows it, adopting its
+ * eventual state; otherwise a new promise instance of the current implementation is fulfilled with the value.
+ * If a new instance is returned then any chained operations will execute based on the current promise implementation
+ * (eg. `then()`; `finally()`), by default the {@link createNativePromise | native} implementation, which executes them
+ * __asynchronously__. While the native implementation is used, a new instance only has `finally()` when the runtime
+ * does (ES2018 and later), and the `state` of a new instance that follows a thenable is "resolved" from the start, see
+ * {@link createNativeResolvedPromise}.
  *
  * @function
  * @group Alias

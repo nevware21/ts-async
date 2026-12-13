@@ -7,15 +7,15 @@
  */
 
 import {
-    arrSlice, dumpObj, getKnownSymbol, hasSymbol, isFunction, isPromiseLike, isUndefined,
+    arrSlice, dumpObj, getKnownSymbol, hasSymbol, isFunction, isUndefined,
     throwTypeError, WellKnownSymbols, objToString, scheduleTimeout, ITimerHandler, getWindow, isNode,
     getGlobal, objDefine, objDefineProp, iterForOf, isIterable, isArray, isMap, isSet, createCachedValue,
-    ICachedValue, safe, getInst, createCustomError, isObject
+    ICachedValue, safe, getInst, createCustomError, isObject, arrForEach, fnApply
 } from "@nevware21/ts-utils";
-import { doAwait, doAwaitResponse } from "./await";
+import { doAwait } from "./await";
 import { _addDebugState, _promiseDebugEnabled } from "./debug";
 import { IPromise } from "../interfaces/IPromise";
-import { PromisePendingProcessor } from "./itemProcessor";
+import { PromisePendingProcessor, syncItemProcessor } from "./itemProcessor";
 import {
     AwaitedValue, FinallyPromiseHandler, PromiseCreatorFn, PromiseExecutor, RejectedPromiseHandler, ResolvedPromiseHandler
 } from "../interfaces/types";
@@ -75,21 +75,161 @@ function _getCaller(prefix: string, start: number) {
 //#endif
 
 /**
- * @internal
  * @ignore
- * Calls `processItem` for each item of the input, in order, reading it as `Promise.all()` and the other
- * combinators do: every item is passed, whatever its value, and a hole in a sparse array is passed as
- * `undefined`. A `Map` or `Set` is also accepted on runtimes without `Symbol.iterator`, where ts-utils'
- * `iterForOf` reads its entries.
- * @param input - The array or iterable of items (promises and / or values)
- * @param processItem - The function to call for each item, with the item and its index
- * @throws TypeError if the input is not an array or an iterable
+ * @internal
+ * A callback for an item of the all, allSettled, race or any helpers, called with the item's value (or reason) and
+ * its index, which returns true when the item counts towards completing the helper's promise
  */
-function _forEachItem(input: any, processItem: (item: any, idx: number) => void) {
-    if (isArray(input) || isIterable(input) || isMap(input) || isSet(input)) {
-        iterForOf(input, processItem);
-    } else {
-        throwTypeError("Input is not an iterable");
+type ItemCallback = (value: any, idx: number) => boolean | void;
+
+/**
+ * @ignore
+ * @internal
+ * Returns the `then` function of a thenable, or false when the value isn't one: as for Promise.resolve(), a primitive
+ * value is never a thenable, even when its prototype has a `then()` function. The `then` property is read once, which
+ * may throw (e.g. a getter or a Proxy)
+ * @param value - The value to check
+ */
+function _getThen(value: any): any {
+    let thenFn = (isObject(value) || isFunction(value)) && value.then;
+
+    return isFunction(thenFn) && thenFn;
+}
+
+/**
+ * @ignore
+ * @internal
+ * Returns a function that wraps the callbacks to pass to the `then` function of a thenable, so that only the first call of
+ * any of them is used and all of the other calls are ignored (Promises/A+ 2.3.3.3.3)
+ */
+function _createOnce(): (callback: (value: any) => void) => (value: any) => void {
+    let called: boolean;
+
+    return (callback) => (value) => {
+        if (!called) {
+            called = true;
+            callback(value);
+        }
+    };
+}
+
+/**
+ * @ignore
+ * @internal
+ * Creates a sync promise, which _awaitItems uses to follow a thenable that the thenable of an item resolves with. It is
+ * never the helper's implementation, as that may call the callbacks later (e.g. once its timeout has passed, or the
+ * runtime is idle), after those of an item that settles later
+ * @param executor - The executor of the promise
+ */
+function _createFollower<T>(executor: PromiseExecutor<T>): IPromise<T> {
+    return _createPromise(_createFollower, syncItemProcessor, executor);
+}
+
+/**
+ * @ignore
+ * @internal
+ * Reads each item of the input, in order, as `Promise.all()` and the other combinators do (a hole in a sparse array is
+ * read as `undefined`), and waits for it:
+ * - The `then` of a thenable is read once and called directly, as the item is read, so its result is used as soon as it
+ *   settles, whichever implementation creates the helper's promise.
+ * - Only the first call of either callback is used for an item, as the `then()` of a thenable may call them more
+ *   than once.
+ * - An error thrown when reading or calling the `then` of an item rejects that item, not the helper's promise, unless
+ *   the item is a native promise, whose `then` the native helpers call directly.
+ * - When an item resolves with another thenable, that one is followed by a new promise (see _createFollower), which
+ *   also detects a cycle. As only the first call is used, the item is settled by the thenable that it resolved with,
+ *   even when its `then()` then calls a callback again or throws. The value of a native promise is used as it is, as by
+ *   the native helpers: it is only a thenable when it became one after the promise was fulfilled.
+ * - Any other value, including a primitive value whose prototype has a `then()` function, is fulfilled.
+ * The callbacks of the items that settle while the input is being read (e.g. a value, or a settled promise of the
+ * sync implementation) are called once all of it has been read, so an error while reading it (e.g. a generator that
+ * throws after yielding a value, or a native promise whose `then` throws) rejects the helper's promise first, as the
+ * native helpers call them in a later microtask. The error is caught here, as a creator passed to
+ * setCreatePromiseImpl may not catch an error of its executor, which would otherwise be thrown to the caller.
+ * An input that isn't an array or an iterable also rejects the helper's promise, with a TypeError. A `Map` or `Set` is
+ * also accepted on a runtime without `Symbol.iterator` when it has the `[object Map]` or `[object Set]` tag that
+ * ts-utils' isMap and isSet check, where `iterForOf` reads its entries. The `Map` and `Set` of IE 11 don't have these
+ * tags, so there they are rejected like any other value that isn't iterable.
+ * @param input - The array or iterable of items (promises and / or values)
+ * @param reject - Rejects the helper's promise with an error while reading the input
+ * @param onFulfilled - Called with the value and index of an item that is fulfilled
+ * @param onRejected - Called with the reason and index of an item that is rejected
+ * @param onDone - Called once the callback of every item has returned true, or when there are no items
+ */
+function _awaitItems(input: any, reject: (reason: any) => void, onFulfilled: ItemCallback, onRejected: ItemCallback, onDone?: () => void) {
+    // The callbacks to call once the input has been read
+    let whileReading: Array<() => void> = [];
+    let pending = 0;
+
+    try {
+        if (!isArray(input) && !isIterable(input) && !isMap(input) && !isSet(input)) {
+            throwTypeError("Input is not an iterable");
+        }
+
+        iterForOf(input, (item: any, idx: number) => {
+            let once = _createOnce();
+            let settleWith = (callback: ItemCallback) => (value: any) => {
+                let settle = () => {
+                    if (callback(value, idx) && --pending === 0 && onDone) {
+                        onDone();
+                    }
+                };
+
+                if (whileReading) {
+                    whileReading.push(settle);
+                } else {
+                    settle();
+                }
+            };
+            let resolveFn = settleWith(onFulfilled);
+            let rejectFn = settleWith(onRejected);
+            let rejectOnce = once(rejectFn);
+
+            pending++;
+            try {
+                let thenFn = _getThen(item);
+                if (thenFn) {
+                    fnApply(thenFn, item, [ once((value) => {
+                        // The value of a native promise is used as it is, so its then property isn't read, as by the
+                        // native helpers. An error from reading the then property of any other value rejects the item,
+                        // it must not be thrown to the item's then(), which is calling this function
+                        let valueThen = !safe(_isNativePromise, [ item ]).v && safe(_getThen, [ value ]);
+                        if (!valueThen || valueThen.v === false) {
+                            resolveFn(value);
+                        } else {
+                            _createFollower((resolve, reject) => {
+                                if (valueThen.v) {
+                                    fnApply(valueThen.v, value, [ resolve, reject ]);
+                                } else {
+                                    reject(valueThen.e);
+                                }
+                            }).then(resolveFn, rejectFn);
+                        }
+                    }), rejectOnce ]);
+                } else {
+                    resolveFn(item);
+                }
+            } catch (e) {
+                if (safe(_isNativePromise, [ item ]).v) {
+                    // The native helpers call the then() of a native promise directly, so its error rejects the helper
+                    throw e;
+                }
+
+                rejectOnce(e);
+            }
+        });
+
+        let callbacks = whileReading;
+        whileReading = null;
+        if (!pending && onDone) {
+            onDone();
+        }
+
+        arrForEach(callbacks, (settle) => {
+            settle();
+        });
+    } catch (e) {
+        reject(e);
     }
 }
 
@@ -107,6 +247,53 @@ function _createAggregateError(values: any[]) {
         new (_aggregateError = _aggregateError || createCustomError("AggregateError", (self, args) => {
             self.errors = args[0];
         }, null, (args) => [ args[1] ]))(values, message);
+}
+
+/**
+ * @ignore
+ * @internal
+ * The functions of a Set that the cycle check of a promise uses, for the thenables that it follows
+ */
+interface _IFollowing {
+    add(value: any): void;
+    has(value: any): boolean;
+}
+
+/**
+ * @ignore
+ * @internal
+ * Creates the Set of the thenables that a promise follows, holding the first one: the runtime's Set when it has a
+ * working one, so that checking whether a thenable is in it doesn't take longer as it grows, otherwise a polyfill
+ * with the add and has functions of a Set, which keeps the thenables in an array. The runtime's Set is only used when
+ * the global Set is a function, so a runtime without one doesn't throw (and catch) an error for each promise, and when
+ * creating it and adding the thenable doesn't throw and it then has the thenable but not another value, as a page may
+ * have its own function named Set (e.g. one that needs an argument, or whose instances don't have the add and has
+ * functions).
+ * @param theValue - The first thenable that the promise follows
+ */
+/*#__NO_SIDE_EFFECTS__*/
+function _createFollowing(theValue: any): _IFollowing {
+    let SetCls: any = safe(getInst, [ "Set" ]).v;
+    let following: _IFollowing = isFunction(SetCls) && safe(() => {
+        let theSet = new SetCls();
+        theSet.add(theValue);
+        if (theSet.has(theValue) && !theSet.has(theSet)) {
+            return theSet;
+        }
+    }).v;
+
+    if (!following) {
+        // The polyfill uses the array functions, not an add or has function that a page may add to arrays
+        let values = [ theValue ];
+        following = {
+            add: (value: any) => {
+                values.push(value);
+            },
+            has: (value: any) => values.indexOf(value) !== -1
+        };
+    }
+
+    return following;
 }
 
 /**
@@ -144,7 +331,10 @@ export function _createPromise<T>(newPromise: PromiseCreatorFn, processor: Promi
     let _handled = false;
     let _unHandledRejectionHandler: ITimerHandler = null;
     let _thePromise: IPromise<T>;
-    
+    // The thenables that this promise has followed while resolving, to detect a cycle (created when the first one is
+    // followed and released when the promise settles, see _createFollowing)
+    let _following: _IFollowing;
+
     // https://tc39.es/ecma262/#sec-promise.prototype.then
     function _then<TResult1 = T, TResult2 = never>(onResolved?: ResolvedPromiseHandler<T, TResult1>, onRejected?: RejectedPromiseHandler<TResult2>): IPromise<TResult1 | TResult2> {
         try {
@@ -288,15 +478,25 @@ export function _createPromise<T>(newPromise: PromiseCreatorFn, processor: Promi
                     // or reject functions (i.e. from a "then" getter) are ignored, as the promise is already resolved
                     _state = ePromiseState.Resolving;
                     try {
-                        if (theValue === _thePromise || theValue === (_thePromise as any)[PROMISE_WRAPPER]) {
-                            // Promises/A+ 2.3.1: A promise cannot be resolved with itself (or the object wrapping it)
+                        // Promises/A+ 2.3.1: A promise cannot be resolved with itself (or the object wrapping it),
+                        // which is checked before reading "then" (Promises/A+ 2.3.3.1: only read once, as it may be a
+                        // getter).
+                        // A thenable that resolves this promise with a thenable it is already following (e.g. itself)
+                        // is a cycle, which Promises/A+ (3.6) encourages rejecting with a TypeError, as following it
+                        // again would recurse until the stack overflows, or never settle when it resolves later. This
+                        // is only checked once "then" is read and is a function, so a value that is no longer a
+                        // thenable is fulfilled. The check is by identity, so a thenable that would resolve differently
+                        // when followed again (i.e. it keeps state between calls) is also rejected, where a native
+                        // Promise follows it again.
+                        if (theValue === _thePromise || theValue === (_thePromise as any)[PROMISE_WRAPPER] ||
+                                (isFunction(thenFn = (theValue as any).then) && _following &&
+                                _following.has(theValue))) {
                             throwTypeError(STR_PROMISE + ": chaining cycle detected");
                         }
-
-                        // Promises/A+ 2.3.3.1: Only read the "then" property once, as it may be a getter
-                        thenFn = (theValue as any).then;
                     } catch (e) {
-                        // Promises/A+ 2.3.3.2: If retrieving "then" throws, reject with the thrown error
+                        // Promises/A+ 2.3.3.2: If retrieving "then" throws, reject with the thrown error, a cycle is
+                        // also rejected (and not followed)
+                        thenFn = null;
                         theState = ePromiseState.Rejected;
                         theValue = e as any;
                     }
@@ -304,23 +504,24 @@ export function _createPromise<T>(newPromise: PromiseCreatorFn, processor: Promi
                     if (isFunction(thenFn)) {
                         // Promises/A+ 2.3.3.3: Adopt the state of the thenable, only the first call of either
                         // the resolve or reject function is used, all other calls are ignored
-                        let called = false;
-                        let _once = (settleFn: (value: any) => void) => {
-                            return (value: any) => {
-                                if (!called) {
-                                    called = true;
-                                    settleFn(value);
-                                }
-                            };
-                        };
-                        let rejectFn = _once(_createSettleIfFn(ePromiseState.Rejected, ePromiseState.Resolving));
+                        let once = _createOnce();
+                        let rejectFn = once(_createSettleIfFn(ePromiseState.Rejected, ePromiseState.Resolving));
 
                         //#ifdef DEBUG
                         _debugLog(_toString(), "Resolving");
                         //#endif
                         try {
-                            // Use the intrinsic call(), so a "then" function with a shadowed "call" property is still invoked
-                            Function.prototype.call.call(thenFn, theValue, _once(_createSettleIfFn(ePromiseState.Resolved, ePromiseState.Resolving)), rejectFn);
+                            // Keep the thenable to detect a cycle. This is within the try, so when a page's own Set
+                            // throws for a thenable the promise rejects, where it would otherwise never settle
+                            if (!_following) {
+                                _following = _createFollowing(theValue);
+                            } else {
+                                _following.add(theValue);
+                            }
+
+                            // fnApply uses the intrinsic call() and apply(), so a "then" function with a shadowed "call" or
+                            // "apply" property is still invoked
+                            fnApply(thenFn, theValue, [ once(_createSettleIfFn(ePromiseState.Resolved, ePromiseState.Resolving)), rejectFn ]);
                         } catch (e) {
                             // Promises/A+ 2.3.3.3.4: If calling "then" throws, reject with the thrown error
                             // unless the resolve or reject function has already been called
@@ -333,6 +534,8 @@ export function _createPromise<T>(newPromise: PromiseCreatorFn, processor: Promi
                 _state = theState;
                 _hasResolved = true;
                 _settledValue = theValue;
+                // Release the thenables that were followed, the settled promise never resolves again
+                _following = null as any;
                 //#ifdef DEBUG
                 _debugLog(_toString(), _strState());
                 //#endif
@@ -453,32 +656,16 @@ export function _createAllPromise(newPromise: PromiseCreatorFn): (input: any, ..
     return function (input: any): IPromise<any> {
         let additionalArgs = arrSlice(arguments, 1);
         return newPromise<any>((resolve, reject) => {
-            try {
-                let values = [] as any;
-                let pending = 1;            // Prefix to 1 so we finish iterating over all of the input promises first
+            let values = [] as any;
 
-                // Every item is awaited, whatever its value, so each result is placed at its input's index:
-                // doAwait() passes a value that is not a promise straight to the callback
-                _forEachItem(input, (item, idx) => {
-                    pending++;
-                    doAwait(item, (value) => {
-                        // Set the result values
-                        values[idx] = value;
-                        if (--pending === 0) {
-                            resolve(values);
-                        }
-                    }, reject);
-                });
-
-                // Now decrement the pending so that we finish correctly
-                pending--;
-                if (pending === 0) {
-                    // All promises were either resolved or where not a promise
-                    resolve(values);
-                }
-            } catch (e) {
-                reject(e);
-            }
+            // Every item is waited for, whatever its value, so each result is placed at its input's index, and the
+            // promise is resolved once every item is fulfilled
+            _awaitItems(input, reject, (value, idx) => {
+                values[idx] = value;
+                return true;
+            }, reject, () => {
+                resolve(values);
+            });
         }, additionalArgs);
     };
 }
@@ -486,10 +673,44 @@ export function _createAllPromise(newPromise: PromiseCreatorFn): (input: any, ..
 /**
  * @ignore
  * @internal
+ * Identifies whether the value is an instance of the runtime's native Promise class
+ * @param value - The value to check
+ */
+function _isNativePromise(value: any): boolean {
+    let PrmCls = getInst<PromiseConstructor>(STR_PROMISE);
+    return isFunction(PrmCls) && value instanceof PrmCls;
+}
+
+/**
+ * @ignore
+ * @internal
+ * Identifies whether the value is a promise that the resolved helpers return unchanged: a native promise, which is
+ * checked first so none of its properties are read (it may have no finally(), before ES2018, or shadow them), or an
+ * object or function with then(), catch() and finally() functions. As for Promise.resolve(), a primitive value is
+ * never a promise, even when its prototype has these functions. Each property is read at most once, reading them
+ * may throw (e.g. a getter or a Proxy), so callers wrap this call with safe()
+ * @param value - The value to check
+ */
+function _isPromise(value: any): boolean {
+    return _isNativePromise(value) || (!!_getThen(value) && isFunction(value["catch"]) && isFunction(value["finally"]));
+}
+
+/**
+ * @ignore
+ * @internal
  * The createResolvedPromise returns a PromiseLike object that is resolved with a given value. If the value is
- * PromiseLike (i.e. has a "then" method), the returned promise will "follow" that thenable, adopting its eventual
- * state; otherwise the returned promise will be fulfilled with the value. This function flattens nested layers
- * of promise-like objects (e.g. a promise that resolves to a promise that resolves to something) into a single layer.
+ * already a promise (a native promise, or an object or function with "then", "catch" and "finally" methods) it is
+ * returned unchanged; if it is any other thenable (e.g. it only has a "then" method), the returned promise will
+ * "follow" that thenable, adopting its eventual state; otherwise the returned promise will be fulfilled with the
+ * value. This function flattens nested layers of promise-like objects (e.g. a promise that resolves to a promise
+ * that resolves to something) into a single layer.
+ * The new promise that follows a thenable (which may not provide catch() or finally()) has catch() and finally() (a new
+ * native promise only has finally() from ES2018). A native promise is always returned unchanged, as Promise.resolve()
+ * does, so every helper behaves the same on a runtime without Promise.prototype.finally (before ES2018) as on later
+ * runtimes, even though the promise returned there has no finally(). Following a thenable reads its "then" property
+ * again, so "then" is read twice where Promise.resolve() reads it once. When reading the value's properties throws, the
+ * value is resolved like any other value instead of this function throwing: the new promise rejects with the thrown
+ * error when reading "then" again also throws (as it does for Promise.resolve()), and otherwise follows the thenable.
  * @param newPromise - The delegate function used to create a new promise object
  * @param value - Argument to be resolved by this Promise. Can also be a Promise or a thenable to resolve.
  * @param additionalArgs - Any additional arguments that should be passed to the delegate to assist with the creation of
@@ -499,13 +720,10 @@ export function _createAllPromise(newPromise: PromiseCreatorFn): (input: any, ..
 export function _createResolvedPromise(newPromise: PromiseCreatorFn): (value?: any, ...additionalArgs: any[]) => IPromise<any> {
     return function (value?: any): IPromise<any> {
         let additionalArgs = arrSlice(arguments, 1);
-        if (isPromiseLike(value)) {
-            return value as IPromise<any>;
-        }
-    
-        return newPromise((resolve) => {
+
+        return safe(_isPromise, [ value ]).v ? value : newPromise((resolve) => {
             //#ifdef DEBUG
-            _debugLog(String(this), "Resolving Promise");
+            _debugLog(STR_PROMISE, "Resolving Promise");
             //#endif
             resolve(value);
         }, additionalArgs);
@@ -546,47 +764,28 @@ export function _createRejectedPromise(newPromise: PromiseCreatorFn): <T>(reason
  * @returns A function to create a promise that will be resolved when all arguments are resolved.
  */
 /*#__NO_SIDE_EFFECTS__*/
-export function _createAllSettledPromise(newPromise: PromiseCreatorFn, ..._args: any[]): ICachedValue<<T extends readonly unknown[] | []>(input: T, timeout?: number) => IPromise<{ -readonly [P in keyof T]: IPromiseResult<AwaitedValue<T[P]>>; }>> {
+export function _createAllSettledPromise(newPromise: PromiseCreatorFn): ICachedValue<<T extends readonly unknown[] | []>(input: T, timeout?: number) => IPromise<{ -readonly [P in keyof T]: IPromiseResult<AwaitedValue<T[P]>>; }>> {
     return createCachedValue(function <T>(input: T, ..._args: any[]): IPromise<{ -readonly [P in keyof T]: IPromiseResult<AwaitedValue<T[P]>>; }> {
         let additionalArgs = arrSlice(arguments, 1);
         return newPromise<{ -readonly [P in keyof T]: IPromiseResult<AwaitedValue<T[P]>>; }>((resolve, reject) => {
             let values: { -readonly [P in keyof T]: IPromiseResult<AwaitedValue<T[P]>>; } = [] as any;
-            let pending = 1;            // Prefix to 1 so we finish iterating over all of the input promises first
 
-            function processItem(item: any, idx: number) {
-                pending++;
-                doAwaitResponse(item, (value) => {
-                    if (value.rejected) {
-                        (values as any)[idx] = {
-                            status: REJECTED,
-                            reason: value.reason
-                        };
-                    } else {
-                        (values as any)[idx] = {
-                            status: "fulfilled",
-                            value: value.value
-                        };
-                    }
-                
-                    if (--pending === 0) {
-                        resolve(values);
-                    }
-                });
-            }
-
-            try {
-
-                _forEachItem(input, processItem);
-
-                // Now decrement the pending so that we finish correctly
-                pending--;
-                if (pending === 0) {
-                    // All promises were either resolved or where not a promise
-                    resolve(values);
-                }
-            } catch (e) {
-                reject(e);
-            }
+            // The promise is resolved once every item is settled
+            _awaitItems(input, reject, (value, idx) => {
+                (values as any)[idx] = {
+                    status: "fulfilled",
+                    value: value
+                };
+                return true;
+            }, (reason, idx) => {
+                (values as any)[idx] = {
+                    status: REJECTED,
+                    reason: reason
+                };
+                return true;
+            }, () => {
+                resolve(values);
+            });
         }, additionalArgs);
     });
 }
@@ -607,31 +806,13 @@ export function _createAllSettledPromise(newPromise: PromiseCreatorFn, ..._args:
  * the returned promise is still settled.
  */
 /*#__NO_SIDE_EFFECTS__*/
-export function  _createRacePromise(newPromise: PromiseCreatorFn, ..._args: any[]): ICachedValue<<T extends readonly unknown[] | []>(values: T, timeout?: number) => IPromise<AwaitedValue<T[number]>>> {
+export function  _createRacePromise(newPromise: PromiseCreatorFn): ICachedValue<<T extends readonly unknown[] | []>(values: T, timeout?: number) => IPromise<AwaitedValue<T[number]>>> {
     return createCachedValue(function <T extends readonly unknown[] | []>(input: T, ..._args: any[]): IPromise<AwaitedValue<T[number]>> {
         let additionalArgs = arrSlice(arguments, 1);
         return newPromise<AwaitedValue<T[number]>>((resolve, reject) => {
-            let isDone = false;
-
-            function processItem(item: any) {
-                doAwaitResponse(item, (value) => {
-                    if (!isDone) {
-                        isDone = true;
-                        if (value.rejected) {
-                            reject(value.reason);
-                        } else {
-                            resolve(value.value);
-                        }
-                    }
-                });
-            }
-
-            try {
-                _forEachItem(input, processItem);
-
-            } catch (e) {
-                reject(e);
-            }
+            // The first item to settle settles the promise, which ignores any later call of resolve or reject (as
+            // there is no onDone, what they return isn't used)
+            _awaitItems(input, reject, resolve, reject);
         }, additionalArgs);
     });
 }
@@ -650,43 +831,22 @@ export function  _createRacePromise(newPromise: PromiseCreatorFn, ..._args: any[
  * an empty iterable is passed), with an AggregateError containing an array of rejection reasons.
  */
 /*#__NO_SIDE_EFFECTS__*/
-export function  _createAnyPromise(newPromise: PromiseCreatorFn, ..._args: any[]): ICachedValue<<T extends readonly unknown[] | []>(values: T) => IPromise<AwaitedValue<T[number]>>> {
+export function  _createAnyPromise(newPromise: PromiseCreatorFn): ICachedValue<<T extends readonly unknown[] | []>(values: T) => IPromise<AwaitedValue<T[number]>>> {
     return createCachedValue(function <T extends readonly unknown[] | []>(input: T, ..._args: any[]): IPromise<AwaitedValue<T[number]>> {
         let additionalArgs = arrSlice(arguments, 1);
         return newPromise<AwaitedValue<T[number]>>((resolve, reject) => {
-            let theErros: Array<any> = [] as any;
-            let pending = 1;            // Prefix to 1 so we finish iterating over all of the input promises first
-            let isDone = false;
+            let theErrors: Array<any> = [];
 
-            function processItem(item: any, idx: number) {
-                pending++;
-                doAwaitResponse(item, (value ) => {
-                    if (!value.rejected) {
-                        isDone = true;
-                        resolve(value.value);
-                        return;
-                    } else {
-                        theErros[idx] = value.reason;
-                    }
-
-                    if (--pending === 0 && !isDone) {
-                        reject(_createAggregateError(theErros));
-                    }
-                });
-            }
-
-            try {
-                _forEachItem(input, processItem);
-
-                // Now decrement the pending so that we finish correctly
-                pending--;
-                if (pending === 0 && !isDone) {
-                    // All promises were either resolved or where not a promise
-                    reject(_createAggregateError(theErros));
-                }
-            } catch (e) {
-                reject(e);
-            }
+            // The first item to be fulfilled resolves the promise, which is rejected once every item is rejected
+            // (or when there are none)
+            _awaitItems(input, reject, (value) => {
+                resolve(value);
+            }, (reason, idx) => {
+                theErrors[idx] = reason;
+                return true;
+            }, () => {
+                reject(_createAggregateError(theErrors));
+            });
         }, additionalArgs);
     });
 }
