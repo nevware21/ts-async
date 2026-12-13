@@ -14,7 +14,7 @@ export { IWhileState } from "./interfaces/IWhileState";
 export { IPromiseResult } from "./interfaces/IPromiseResult";
 export {
     ResolvedPromiseHandler, RejectedPromiseHandler, FinallyPromiseHandler, ResolvePromiseHandler, RejectPromiseHandler, PromiseExecutor,
-    PromiseCreatorFn, StartQueuedTaskFn
+    PromiseCreatorFn, StartQueuedTaskFn, AwaitedValue
 } from "./interfaces/types"
 export { doAwaitResponse, doAwait, doFinally } from "./promise/await";
 export { setPromiseDebugState } from "./promise/debug";

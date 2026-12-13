@@ -1,0 +1,16 @@
+{
+    "compilerOptions": {
+        "strict": true,
+        "skipLibCheck": false,
+        "declaration": true,
+        "emitDeclarationOnly": true,
+        "outDir": "dist",
+        "module": "commonjs",
+        "moduleResolution": "node",
+        "target": "es2017",
+        "types": []
+    },
+    "files": [
+        "index.ts"
+    ]
+}

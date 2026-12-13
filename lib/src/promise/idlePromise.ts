@@ -9,7 +9,7 @@
 import { ICachedValue, isNumber, scheduleIdleCallback } from "@nevware21/ts-utils";
 import { _createAllPromise, _createAllSettledPromise, _createAnyPromise, _createPromise, _createRacePromise, _createRejectedPromise, _createResolvedPromise } from "./base";
 import { IPromise } from "../interfaces/IPromise";
-import { PromiseExecutor } from "../interfaces/types";
+import { AwaitedValue, PromiseExecutor } from "../interfaces/types";
 import { IPromiseResult } from "../interfaces/IPromiseResult";
 import { _pureAssign } from "../internal/treeshake_helpers";
 import { _normalizeTimeoutValue } from "../internal/timeout_helpers";
@@ -17,9 +17,9 @@ import { PromisePendingFn, syncItemProcessor } from "./itemProcessor";
 
 let _defaultIdleTimeout: number | undefined;
 
-let _allIdleSettledCreator: ICachedValue<<T extends readonly unknown[] | []>(input: T, timeout?: number) => IPromise<{ -readonly [P in keyof T]: IPromiseResult<Awaited<T[P]>>; }>>;
-let _raceIdleCreator: ICachedValue<<T extends readonly unknown[] | []>(values: T, timeout?: number) => IPromise<Awaited<T[number]>>>;
-let _anyIdleCreator: ICachedValue<<T extends readonly unknown[] | []>(values: T, timeout?: number) => IPromise<Awaited<T[number]>>>;
+let _allIdleSettledCreator: ICachedValue<<T extends readonly unknown[] | []>(input: T, timeout?: number) => IPromise<{ -readonly [P in keyof T]: IPromiseResult<AwaitedValue<T[P]>>; }>>;
+let _raceIdleCreator: ICachedValue<<T extends readonly unknown[] | []>(values: T, timeout?: number) => IPromise<AwaitedValue<T[number]>>>;
+let _anyIdleCreator: ICachedValue<<T extends readonly unknown[] | []>(values: T, timeout?: number) => IPromise<AwaitedValue<T[number]>>>;
 
 /**
  * Sets the global default idle timeout / deadline to use when no timeout is passed during promise creation.
@@ -43,7 +43,7 @@ export function setDefaultIdlePromiseTimeout(idleDeadline?: number | undefined) 
 export const setDefaultIdleTimeout = (/*#__PURE__*/_pureAssign(setDefaultIdlePromiseTimeout));
 
 /**
- * Creates an idle Promise instance that when resolved or rejected will execute it's pending chained operations
+ * Creates an idle Promise instance that when resolved or rejected will execute its pending chained operations
  * __asynchronously__ using the `requestIdleCallback` API (if available) with the optional provided timeout value to
  * schedule when the chained items will be executed. When `requestIdleCallback` is not available this becomes the same as
  * `createAsyncPromise` which uses `setTimeout` to schedule executions.
@@ -51,10 +51,11 @@ export const setDefaultIdleTimeout = (/*#__PURE__*/_pureAssign(setDefaultIdlePro
  * @group Promise
  * @param executor - The function to be executed during the creation of the promise. Any errors thrown in the executor will
  * cause the promise to be rejected. The return value of the executor is always ignored
- * @param timeout - Optional deadline timeout to wait before processing the items, defaults to undefined. If the number of
- * milliseconds represented by this parameter has elapsed and the callback has not already been called, then a task to execute
- * the callback is queued in the event loop (even if doing so risks causing a negative performance impact). timeout must be a
- * positive value or it is ignored.
+ * @param timeout - Optional deadline timeout to wait before processing the items, defaults to the value set with
+ * {@link setDefaultIdlePromiseTimeout} (no deadline when none is set). If the number of milliseconds represented by this
+ * parameter has elapsed and the callback has not already been called, then a task to execute the callback is queued in the
+ * event loop (even if doing so risks causing a negative performance impact). timeout must be zero or a positive value or
+ * it is ignored.
  */
 export function createIdlePromise<T>(executor: PromiseExecutor<T>, timeout?: number): IPromise<T>  {
     let options: any;
@@ -76,7 +77,7 @@ export function createIdlePromise<T>(executor: PromiseExecutor<T>, timeout?: num
 
 /**
  * Returns an idle Promise instance that resolves to an array of the results from the input promises.
- * This returned promise will resolve and execute it's pending chained operations __asynchronously__
+ * This returned promise will resolve and execute its pending chained operations __asynchronously__
  * using the `requestIdleCallback` API (if available) with the optional provided timeout value to
  * schedule when the chained items will be executed.
  * It rejects immediately upon any of the input promises rejected or non-promises throwing an error,
@@ -85,24 +86,58 @@ export function createIdlePromise<T>(executor: PromiseExecutor<T>, timeout?: num
  * the `requestIdleCallback` API (if available) with the optional provided timeout value to schedule
  * when the chained items will be executed. (eg. `then()`; `catch()`; `finally()`).
  *
- * @function
  * @group Idle
  * @group Promise
  * @group All
- * @param input - The array of promises to wait to be resolved / rejected before resolving or rejecting the new promise
- * @param timeout - Optional deadline timeout to wait before processing the items, defaults to undefined. If the number of
- * milliseconds represented by this parameter has elapsed and the callback has not already been called, then a task to execute
- * the callback is queued in the event loop (even if doing so risks causing a negative performance impact). timeout must be a
- * positive value or it is ignored.
+ * @param input - The array of promises and / or values to wait to be resolved / rejected before resolving or rejecting the new promise
+ * @param timeout - Optional deadline timeout to wait before processing the items, defaults to the value set with
+ * {@link setDefaultIdlePromiseTimeout} (no deadline when none is set). If the number of milliseconds represented by this
+ * parameter has elapsed and the callback has not already been called, then a task to execute the callback is queued in the
+ * event loop (even if doing so risks causing a negative performance impact). timeout must be zero or a positive value or
+ * it is ignored.
  * @returns
  * <ul>
  * <li> An already resolved `Promise`, if the input passed is empty.
  * <li> A pending `Promise` in all other cases. This returned promise is then resolved/rejected __synchronously__
- * (as soon as the pending items is empty) when all the promises in the given input have resolved, or if any of the
+ * (as soon as no items are pending) when all the promises in the given input have resolved, or if any of the
  * promises reject.
  * </ul>
  */
-export const createIdleAllPromise: <T>(input: Iterable<PromiseLike<T>>, timeout?: number) => IPromise<T[]> = (/*#__PURE__*/_createAllPromise(createIdlePromise));
+export function createIdleAllPromise<T extends readonly unknown[] | []>(input: T, timeout?: number): IPromise<{ -readonly [P in keyof T]: AwaitedValue<T[P]>; }>;
+
+/**
+ * Returns an idle Promise instance that resolves to an array of the results from the input promises.
+ * This returned promise will resolve and execute its pending chained operations __asynchronously__
+ * using the `requestIdleCallback` API (if available) with the optional provided timeout value to
+ * schedule when the chained items will be executed.
+ * It rejects immediately upon any of the input promises rejected or non-promises throwing an error,
+ * and will reject with this first rejection message / error.
+ * When resolved or rejected any additional chained operations will execute __asynchronously__ using
+ * the `requestIdleCallback` API (if available) with the optional provided timeout value to schedule
+ * when the chained items will be executed. (eg. `then()`; `catch()`; `finally()`).
+ *
+ * @group Idle
+ * @group Promise
+ * @group All
+ * @param input - The iterable of promises and / or values to wait to be resolved / rejected before resolving or rejecting the new promise
+ * @param timeout - Optional deadline timeout to wait before processing the items, defaults to the value set with
+ * {@link setDefaultIdlePromiseTimeout} (no deadline when none is set). If the number of milliseconds represented by this
+ * parameter has elapsed and the callback has not already been called, then a task to execute the callback is queued in the
+ * event loop (even if doing so risks causing a negative performance impact). timeout must be zero or a positive value or
+ * it is ignored.
+ * @returns
+ * <ul>
+ * <li> An already resolved `Promise`, if the input passed is empty.
+ * <li> A pending `Promise` in all other cases. This returned promise is then resolved/rejected __synchronously__
+ * (as soon as no items are pending) when all the promises in the given input have resolved, or if any of the
+ * promises reject.
+ * </ul>
+ */
+export function createIdleAllPromise<T>(input: Iterable<T | PromiseLike<T>>, timeout?: number): IPromise<AwaitedValue<T>[]>;
+
+export function createIdleAllPromise(input: any, timeout?: number): IPromise<any> {
+    return _createAllPromise(createIdlePromise)(input, timeout);
+}
 
 /**
  * Returns an idle Promise instance that is already resolved with the given value. If the value passed is
@@ -115,14 +150,22 @@ export const createIdleAllPromise: <T>(input: Iterable<PromiseLike<T>>, timeout?
  * @group Idle
  * @group Promise
  * @group Resolved
- * @param value - The value to be used by this `Promise`. Can also be a `Promise` or a thenable to resolve.
- * @param timeout - Optional timeout to wait before processing the items, defaults to zero.
+ * @param value - Optional, the value to be used by this `Promise`, which can also be a `Promise` or a thenable to resolve. When called without a value the promise is resolved with `undefined` (an `IPromise<void>`).
+ * @param timeout - Optional deadline timeout to wait before processing the items, defaults to the value set with
+ * {@link setDefaultIdlePromiseTimeout} (no deadline when none is set). If the number of milliseconds represented by this
+ * parameter has elapsed and the callback has not already been called, then a task to execute the callback is queued in the
+ * event loop (even if doing so risks causing a negative performance impact). timeout must be zero or a positive value or
+ * it is ignored.
  */
-export const createIdleResolvedPromise: <T>(value: T, timeout?: number) => IPromise<T> = (/*#__PURE__*/_createResolvedPromise(createIdlePromise));
+export const createIdleResolvedPromise: {
+    (): IPromise<void>;
+    <T>(value: T, timeout?: number): IPromise<AwaitedValue<T>>;
+    <T>(value: T | PromiseLike<T>, timeout?: number): IPromise<AwaitedValue<T>>;
+} = (/*#__PURE__*/_createResolvedPromise(createIdlePromise));
 
 /**
  * Returns an idle Promise instance that is already rejected with the given reason.
- * Any chained operations will execute __asynchronously__ using the o`requestIdleCallback` API
+ * Any chained operations will execute __asynchronously__ using the `requestIdleCallback` API
  * (if available) with the optional provided timeout value to schedule when the chained items will
  * be executed. (eg. `catch()`; `finally()`).
  *
@@ -131,13 +174,17 @@ export const createIdleResolvedPromise: <T>(value: T, timeout?: number) => IProm
  * @group Promise
  * @group Rejected
  * @param reason - The rejection reason
- * @param timeout - Optional timeout to wait before processing the items, defaults to zero.
+ * @param timeout - Optional deadline timeout to wait before processing the items, defaults to the value set with
+ * {@link setDefaultIdlePromiseTimeout} (no deadline when none is set). If the number of milliseconds represented by this
+ * parameter has elapsed and the callback has not already been called, then a task to execute the callback is queued in the
+ * event loop (even if doing so risks causing a negative performance impact). timeout must be zero or a positive value or
+ * it is ignored.
  */
-export const createIdleRejectedPromise: <T = unknown>(reason: any, timeout?: number) => IPromise<T> = (/*#__PURE__*/_createRejectedPromise(createIdlePromise));
+export const createIdleRejectedPromise: <T = never>(reason: any, timeout?: number) => IPromise<T> = (/*#__PURE__*/_createRejectedPromise(createIdlePromise));
 
 /**
  * Returns a single Promise instance that resolves to an array of the results from the input promises.
- * This returned promise will resolve and execute it's pending chained operations based on the
+ * This returned promise will resolve and execute its pending chained operations based on the
  * {@link createIdlePromise | idle} promise implementation. Any chained operations will execute
  * __asynchronously__ when the environment is idle as the final operation pending promises have resolved,
  * or if the input contains no promises. It will resolve only after all of the input promises have either
@@ -147,20 +194,24 @@ export const createIdleRejectedPromise: <T = unknown>(reason: any, timeout?: num
  * @group Idle
  * @group Promise
  * @group AllSettled
- * @param values - The iterator of promises to wait to be resolved / rejected before resolving or rejecting the new promise
- * @param timeout - Optional timeout to wait before processing the items, defaults to zero, only used when Native promises are not available.
+ * @param input - An array of promises and / or values to wait to be resolved / rejected before resolving or rejecting the new promise
+ * @param timeout - Optional deadline timeout to wait before processing the items, defaults to the value set with
+ * {@link setDefaultIdlePromiseTimeout} (no deadline when none is set). If the number of milliseconds represented by this
+ * parameter has elapsed and the callback has not already been called, then a task to execute the callback is queued in the
+ * event loop (even if doing so risks causing a negative performance impact). timeout must be zero or a positive value or
+ * it is ignored.
  * @returns A pending `Promise` that will resolve to an array of {@link IPromiseResult } objects that each describe the outcome of each promise.
  *
  * @example
  * ```ts
  * const promises = [
- *   createResolvedPromise(1),
- *   createResolvedPromise(2),
- *   createResolvedPromise(3),
- *   createRejectedPromise("error"),
+ *   createIdleResolvedPromise(1),
+ *   createIdleResolvedPromise(2),
+ *   createIdleResolvedPromise(3),
+ *   createIdleRejectedPromise("error"),
  * ];
  *
- * const results = await createAllSettledPromise(promises);
+ * const results = await createIdleAllSettledPromise(promises);
  *
  * // results is:
  * // [
@@ -171,11 +222,11 @@ export const createIdleRejectedPromise: <T = unknown>(reason: any, timeout?: num
  * // ]
  * ```
  */
-export function createIdleAllSettledPromise<T>(values: Iterable<T | PromiseLike<T>>, timeout?: number): IPromise<IPromiseResult<Awaited<T>>[]>;
+export function createIdleAllSettledPromise<T extends readonly unknown[] | []>(input: T, timeout?: number): IPromise<{ -readonly [P in keyof T]: IPromiseResult<AwaitedValue<T[P]>>; }>;
 
 /**
  * Returns a single Promise instance that resolves to an array of the results from the input promises.
- * This returned promise will resolve and execute it's pending chained operations based on the
+ * This returned promise will resolve and execute its pending chained operations based on the
  * {@link createIdlePromise | idle} promise implementation. Any chained operations will execute
  * __asynchronously__ when the environment is idle as the final operation pending promises have resolved,
  * or if the input contains no promises. It will resolve only after all of the input promises have either
@@ -185,20 +236,24 @@ export function createIdleAllSettledPromise<T>(values: Iterable<T | PromiseLike<
  * @group Idle
  * @group Promise
  * @group AllSettled
- * @param input - An array of promises to wait to be resolved / rejected before resolving or rejecting the new promise
- * @param timeout - Optional timeout to wait before processing the items, defaults to zero, only used when Native promises are not available.
+ * @param values - An iterable of promises and / or values to wait to be resolved / rejected before resolving or rejecting the new promise
+ * @param timeout - Optional deadline timeout to wait before processing the items, defaults to the value set with
+ * {@link setDefaultIdlePromiseTimeout} (no deadline when none is set). If the number of milliseconds represented by this
+ * parameter has elapsed and the callback has not already been called, then a task to execute the callback is queued in the
+ * event loop (even if doing so risks causing a negative performance impact). timeout must be zero or a positive value or
+ * it is ignored.
  * @returns A pending `Promise` that will resolve to an array of {@link IPromiseResult } objects that each describe the outcome of each promise.
  *
  * @example
  * ```ts
  * const promises = [
- *   createResolvedPromise(1),
- *   createResolvedPromise(2),
- *   createResolvedPromise(3),
- *   createRejectedPromise("error"),
+ *   createIdleResolvedPromise(1),
+ *   createIdleResolvedPromise(2),
+ *   createIdleResolvedPromise(3),
+ *   createIdleRejectedPromise("error"),
  * ];
  *
- * const results = await createAllSettledPromise(promises);
+ * const results = await createIdleAllSettledPromise(promises);
  *
  * // results is:
  * // [
@@ -209,7 +264,9 @@ export function createIdleAllSettledPromise<T>(values: Iterable<T | PromiseLike<
  * // ]
  * ```
  */
-export function createIdleAllSettledPromise<T extends readonly unknown[] | []>(input: T, timeout?: number): IPromise<{ -readonly [P in keyof T]: IPromiseResult<Awaited<T[P]>>; }> {
+export function createIdleAllSettledPromise<T>(values: Iterable<T | PromiseLike<T>>, timeout?: number): IPromise<IPromiseResult<AwaitedValue<T>>[]>;
+
+export function createIdleAllSettledPromise(input: any, timeout?: number): IPromise<any> {
     !_allIdleSettledCreator && (_allIdleSettledCreator = _createAllSettledPromise(createIdlePromise));
     return _allIdleSettledCreator.v(input, timeout);
 }
@@ -225,17 +282,21 @@ export function createIdleAllSettledPromise<T extends readonly unknown[] | []>(i
  * @group Idle
  * @group Promise
  * @group Race
- * @param values - An iterable object of promises.
- * @param timeout - Optional timeout to wait before processing the items, defaults to zero, only used when Native promises are not available.
+ * @param values - An array of promises and / or values.
+ * @param timeout - Optional deadline timeout to wait before processing the items, defaults to the value set with
+ * {@link setDefaultIdlePromiseTimeout} (no deadline when none is set). If the number of milliseconds represented by this
+ * parameter has elapsed and the callback has not already been called, then a task to execute the callback is queued in the
+ * event loop (even if doing so risks causing a negative performance impact). timeout must be zero or a positive value or
+ * it is ignored.
  * @returns A Promise that settles with the eventual state of the first promise in the iterable to settle. In other words, it fulfills if the
  * first promise to settle is fulfilled, and rejects if the first promise to settle is rejected. The returned promise remains pending forever
  * if the iterable passed is empty. If the iterable passed is non-empty but contains no pending promises, the returned promise will settle
  * asynchronously when the system detects that the runtime is idle.
  */
-export function createIdleRacePromise<T>(values: Iterable<T | PromiseLike<T>>, timeout?: number): IPromise<Awaited<T>>;
+export function createIdleRacePromise<T extends readonly unknown[] | []>(values: T, timeout?: number): IPromise<AwaitedValue<T[number]>>;
 
 /**
- * The `createIdleRacePromise` method takes an array of promises as input and returns a single Promise. This returned promise
+ * The `createIdleRacePromise` method takes an iterable of promises as input and returns a single Promise. This returned promise
  * settles with the eventual state of the first promise that settles.
  * @description The `createIdleRacePromise` method is one of the promise concurrency methods. It's useful when you want the first
  * async task to complete, but do not care about its eventual state (i.e. it can either succeed or fail).
@@ -245,17 +306,50 @@ export function createIdleRacePromise<T>(values: Iterable<T | PromiseLike<T>>, t
  * @group Idle
  * @group Promise
  * @group Race
- * @param values - An the array of promises.
- * @param timeout - Optional timeout to wait before processing the items, defaults to zero, only used when Native promises are not available.
+ * @param values - An iterable of promises and / or values.
+ * @param timeout - Optional deadline timeout to wait before processing the items, defaults to the value set with
+ * {@link setDefaultIdlePromiseTimeout} (no deadline when none is set). If the number of milliseconds represented by this
+ * parameter has elapsed and the callback has not already been called, then a task to execute the callback is queued in the
+ * event loop (even if doing so risks causing a negative performance impact). timeout must be zero or a positive value or
+ * it is ignored.
  * @returns A Promise that settles with the eventual state of the first promise in the iterable to settle. In other words, it fulfills if the
  * first promise to settle is fulfilled, and rejects if the first promise to settle is rejected. The returned promise remains pending forever
  * if the iterable passed is empty. If the iterable passed is non-empty but contains no pending promises, the returned promise will settle
  * asynchronously when the system detects that the runtime is idle.
  */
-export function createIdleRacePromise<T extends readonly unknown[] | []>(values: T, timeout?: number): IPromise<Awaited<T[number]>> {
+export function createIdleRacePromise<T>(values: Iterable<T | PromiseLike<T>>, timeout?: number): IPromise<AwaitedValue<T>>;
+
+export function createIdleRacePromise(values: any, timeout?: number): IPromise<any> {
     !_raceIdleCreator && (_raceIdleCreator = _createRacePromise(createIdlePromise));
     return _raceIdleCreator.v(values, timeout);
 }
+
+/**
+ * The `createIdleAnyPromise` method takes an array of promises as input and returns a single Promise.
+ * This returned promise fulfills when any of the input's promises fulfills, with this first fulfillment value.
+ * It rejects when all of the input's promises reject (including when an empty iterable is passed), with an
+ * AggregateError containing an array of rejection reasons.
+ * @since 0.5.0
+ * @group Idle
+ * @group Promise
+ * @group Any
+ * @param values - An array of promises and / or values.
+ * @param timeout - Optional deadline timeout to wait before processing the items, defaults to the value set with
+ * {@link setDefaultIdlePromiseTimeout} (no deadline when none is set). If the number of milliseconds represented by this
+ * parameter has elapsed and the callback has not already been called, then a task to execute the callback is queued in the
+ * event loop (even if doing so risks causing a negative performance impact). timeout must be zero or a positive value or
+ * it is ignored.
+ * @returns A new Promise that is:
+ * - Already rejected, if the iterable passed is empty.
+ * - Asynchronously fulfilled, when any of the promises in the given iterable fulfills. The fulfillment value
+ * is the fulfillment value of the first promise that was fulfilled.
+ * - Asynchronously rejected, when all of the promises in the given iterable reject. The rejection reason is
+ * an AggregateError containing an array of rejection reasons in its errors property. The errors are in the
+ * order of the promises passed, regardless of completion order. If the iterable passed is non-empty but
+ * contains no pending promises, the returned promise is still asynchronously (instead of synchronously)
+ * rejected.
+ */
+export function createIdleAnyPromise<T extends readonly unknown[] | []>(values: T, timeout?: number): IPromise<AwaitedValue<T[number]>>;
 
 /**
  * The `createIdleAnyPromise` method takes an iterable of promises as input and returns a single Promise.
@@ -266,8 +360,12 @@ export function createIdleRacePromise<T extends readonly unknown[] | []>(values:
  * @group Idle
  * @group Promise
  * @group Any
- * @param values - An iterable object of promises.
- * @param timeout - Optional timeout to wait before processing the items, defaults to zero, only used when Native promises are not available.
+ * @param values - An iterable of promises and / or values.
+ * @param timeout - Optional deadline timeout to wait before processing the items, defaults to the value set with
+ * {@link setDefaultIdlePromiseTimeout} (no deadline when none is set). If the number of milliseconds represented by this
+ * parameter has elapsed and the callback has not already been called, then a task to execute the callback is queued in the
+ * event loop (even if doing so risks causing a negative performance impact). timeout must be zero or a positive value or
+ * it is ignored.
  * @returns A new Promise that is:
  * - Already rejected, if the iterable passed is empty.
  * - Asynchronously fulfilled, when any of the promises in the given iterable fulfills. The fulfillment value
@@ -278,30 +376,9 @@ export function createIdleRacePromise<T extends readonly unknown[] | []>(values:
  * contains no pending promises, the returned promise is still asynchronously (instead of synchronously)
  * rejected.
  */
-export function createIdleAnyPromise<T>(values: Iterable<T | PromiseLike<T>>, timeout?: number): IPromise<Awaited<T>>;
-        
-/**
- * The `createIdleAnyPromise` method takes an array of promises as input and returns a single Promise.
- * This returned promise fulfills when any of the input's promises fulfills, with this first fulfillment value.
- * It rejects when all of the input's promises reject (including when an empty iterable is passed), with an
- * AggregateError containing an array of rejection reasons.
- * @since 0.5.0
- * @group Idle
- * @group Promise
- * @group Any
- * @param values - An Array promises.
- * @param timeout - Optional timeout to wait before processing the items, defaults to zero, only used when Native promises are not available.
- * @returns A new Promise that is:
- * - Already rejected, if the iterable passed is empty.
- * - Asynchronously fulfilled, when any of the promises in the given iterable fulfills. The fulfillment value
- * is the fulfillment value of the first promise that was fulfilled.
- * - Asynchronously rejected, when all of the promises in the given iterable reject. The rejection reason is
- * an AggregateError containing an array of rejection reasons in its errors property. The errors are in the
- * order of the promises passed, regardless of completion order. If the iterable passed is non-empty but
- * contains no pending promises, the returned promise is still asynchronously (instead of synchronously)
- * rejected.
- */
-export function createIdleAnyPromise<T extends readonly unknown[] | []>(values: T, timeout?: number): IPromise<Awaited<T[number]>> {
+export function createIdleAnyPromise<T>(values: Iterable<T | PromiseLike<T>>, timeout?: number): IPromise<AwaitedValue<T>>;
+
+export function createIdleAnyPromise(values: any, timeout?: number): IPromise<any> {
     !_anyIdleCreator && (_anyIdleCreator = _createAnyPromise(createIdlePromise));
     return _anyIdleCreator.v(values, timeout);
 }

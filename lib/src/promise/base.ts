@@ -17,7 +17,7 @@ import { _addDebugState, _promiseDebugEnabled } from "./debug";
 import { IPromise } from "../interfaces/IPromise";
 import { PromisePendingProcessor } from "./itemProcessor";
 import {
-    FinallyPromiseHandler, PromiseCreatorFn, PromiseExecutor, RejectedPromiseHandler, ResolvedPromiseHandler
+    AwaitedValue, FinallyPromiseHandler, PromiseCreatorFn, PromiseExecutor, RejectedPromiseHandler, ResolvedPromiseHandler
 } from "../interfaces/types";
 import { ePromiseState, STRING_STATES } from "../internal/state";
 import { emitEvent } from "./event";
@@ -442,10 +442,10 @@ export function _createPromise<T>(newPromise: PromiseCreatorFn, processor: Promi
  * @returns A function to create a promise that will be resolved when all arguments are resolved.
  */
 /*#__NO_SIDE_EFFECTS__*/
-export function _createAllPromise(newPromise: PromiseCreatorFn): <T>(input: Iterable<T | PromiseLike<T>>, ...additionalArgs: any) => IPromise<Awaited<T>[]> {
-    return function <T>(input: Iterable<T | PromiseLike<T>>): IPromise<Awaited<T>[]> {
+export function _createAllPromise(newPromise: PromiseCreatorFn): (input: any, ...additionalArgs: any[]) => IPromise<any> {
+    return function (input: any): IPromise<any> {
         let additionalArgs = arrSlice(arguments, 1);
-        return newPromise<Awaited<T>[]>((resolve, reject) => {
+        return newPromise<any>((resolve, reject) => {
             try {
                 let values = [] as any;
                 let pending = 1;            // Prefix to 1 so we finish iterating over all of the input promises first
@@ -489,11 +489,11 @@ export function _createAllPromise(newPromise: PromiseCreatorFn): <T>(input: Iter
  * the new promise instance.
  */
 /*#__NO_SIDE_EFFECTS__*/
-export function _createResolvedPromise(newPromise: PromiseCreatorFn): <T>(value: T, ...additionalArgs: any) => IPromise<T> {
-    return function <T>(value: T): IPromise<T> {
+export function _createResolvedPromise(newPromise: PromiseCreatorFn): (value?: any, ...additionalArgs: any[]) => IPromise<any> {
+    return function (value?: any): IPromise<any> {
         let additionalArgs = arrSlice(arguments, 1);
-        if (isPromiseLike<T>(value)) {
-            return value as unknown as IPromise<T>;
+        if (isPromiseLike(value)) {
+            return value as IPromise<any>;
         }
     
         return newPromise((resolve) => {
@@ -539,11 +539,11 @@ export function _createRejectedPromise(newPromise: PromiseCreatorFn): <T>(reason
  * @returns A function to create a promise that will be resolved when all arguments are resolved.
  */
 /*#__NO_SIDE_EFFECTS__*/
-export function _createAllSettledPromise(newPromise: PromiseCreatorFn, ..._args: any[]): ICachedValue<<T extends readonly unknown[] | []>(input: T, timeout?: number) => IPromise<{ -readonly [P in keyof T]: IPromiseResult<Awaited<T[P]>>; }>> {
-    return createCachedValue(function <T>(input: T, ..._args: any[]): IPromise<{ -readonly [P in keyof T]: IPromiseResult<Awaited<T[P]>>; }> {
+export function _createAllSettledPromise(newPromise: PromiseCreatorFn, ..._args: any[]): ICachedValue<<T extends readonly unknown[] | []>(input: T, timeout?: number) => IPromise<{ -readonly [P in keyof T]: IPromiseResult<AwaitedValue<T[P]>>; }>> {
+    return createCachedValue(function <T>(input: T, ..._args: any[]): IPromise<{ -readonly [P in keyof T]: IPromiseResult<AwaitedValue<T[P]>>; }> {
         let additionalArgs = arrSlice(arguments, 1);
-        return newPromise<{ -readonly [P in keyof T]: IPromiseResult<Awaited<T[P]>>; }>((resolve, reject) => {
-            let values: { -readonly [P in keyof T]: IPromiseResult<Awaited<T[P]>>; } = [] as any;
+        return newPromise<{ -readonly [P in keyof T]: IPromiseResult<AwaitedValue<T[P]>>; }>((resolve, reject) => {
+            let values: { -readonly [P in keyof T]: IPromiseResult<AwaitedValue<T[P]>>; } = [] as any;
             let pending = 1;            // Prefix to 1 so we finish iterating over all of the input promises first
 
             function processItem(item: any, idx: number) {
@@ -600,10 +600,10 @@ export function _createAllSettledPromise(newPromise: PromiseCreatorFn, ..._args:
  * the returned promise is still settled.
  */
 /*#__NO_SIDE_EFFECTS__*/
-export function  _createRacePromise(newPromise: PromiseCreatorFn, ..._args: any[]): ICachedValue<<T extends readonly unknown[] | []>(values: T, timeout?: number) => IPromise<Awaited<T[number]>>> {
-    return createCachedValue(function <T extends readonly unknown[] | []>(input: T, ..._args: any[]): IPromise<Awaited<T[number]>> {
+export function  _createRacePromise(newPromise: PromiseCreatorFn, ..._args: any[]): ICachedValue<<T extends readonly unknown[] | []>(values: T, timeout?: number) => IPromise<AwaitedValue<T[number]>>> {
+    return createCachedValue(function <T extends readonly unknown[] | []>(input: T, ..._args: any[]): IPromise<AwaitedValue<T[number]>> {
         let additionalArgs = arrSlice(arguments, 1);
-        return newPromise<Awaited<T[number]>>((resolve, reject) => {
+        return newPromise<AwaitedValue<T[number]>>((resolve, reject) => {
             let isDone = false;
 
             function processItem(item: any) {
@@ -643,10 +643,10 @@ export function  _createRacePromise(newPromise: PromiseCreatorFn, ..._args: any[
  * an empty iterable is passed), with an AggregateError containing an array of rejection reasons.
  */
 /*#__NO_SIDE_EFFECTS__*/
-export function  _createAnyPromise(newPromise: PromiseCreatorFn, ..._args: any[]): ICachedValue<<T extends readonly unknown[] | []>(values: T) => IPromise<Awaited<T[number]>>> {
-    return createCachedValue(function <T extends readonly unknown[] | []>(input: T, ..._args: any[]): IPromise<Awaited<T[number]>> {
+export function  _createAnyPromise(newPromise: PromiseCreatorFn, ..._args: any[]): ICachedValue<<T extends readonly unknown[] | []>(values: T) => IPromise<AwaitedValue<T[number]>>> {
+    return createCachedValue(function <T extends readonly unknown[] | []>(input: T, ..._args: any[]): IPromise<AwaitedValue<T[number]>> {
         let additionalArgs = arrSlice(arguments, 1);
-        return newPromise<Awaited<T[number]>>((resolve, reject) => {
+        return newPromise<AwaitedValue<T[number]>>((resolve, reject) => {
             let theErros: Array<any> = [] as any;
             let pending = 1;            // Prefix to 1 so we finish iterating over all of the input promises first
             let isDone = false;

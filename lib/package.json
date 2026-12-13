@@ -48,6 +48,11 @@
     "esnext": "dist/es6/mod/ts-async.js",
     "types": "dist/types/ts-async.d.ts",
     "typesVersions": {
+        "<4.1": {
+            "dist/types/*": [
+                "dist/types-ts4.0/*"
+            ]
+        },
         "<4.5": {
             "dist/types/*": [
                 "dist/types-ts4.4/*"
