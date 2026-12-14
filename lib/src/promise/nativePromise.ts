@@ -10,7 +10,7 @@ import { createAsyncPromise } from "./asyncPromise";
 import { _createAllPromise, _createAllSettledPromise, _createAnyPromise, _createRacePromise, _createRejectedPromise, _createResolvedPromise } from "./base";
 import { IPromise } from "../interfaces/IPromise";
 import { ePromiseState, STRING_STATES } from "../internal/state";
-import { PromiseExecutor } from "../interfaces/types";
+import { AwaitedValue, PromiseExecutor } from "../interfaces/types";
 import { isFunction, objDefineProp, throwTypeError, getInst, ICachedValue, createCachedValue, safe } from "@nevware21/ts-utils";
 import { STR_PROMISE } from "../internal/constants";
 import { IPromiseResult } from "../interfaces/IPromiseResult";
@@ -34,28 +34,28 @@ let _promiseCls: ICachedValue<PromiseConstructor>;
  * @ignore
  * Cached value for the `Promise.all` method
  */
-let _allCreator: ICachedValue<<T>(input: Iterable<T | PromiseLike<T>>, ...additionalArgs: any) => IPromise<Awaited<T>[]>>;
+let _allCreator: ICachedValue<(input: any, ...additionalArgs: any[]) => IPromise<any>>;
 
 /**
  * @internal
  * @ignore
  * Cached value for the `Promise.allSettled` method
  */
-let _allNativeSettledCreator: ICachedValue<<T extends readonly unknown[] | []>(input: T, timeout?: number) => IPromise<{ -readonly [P in keyof T]: IPromiseResult<Awaited<T[P]>>; }>>;
+let _allNativeSettledCreator: ICachedValue<<T extends readonly unknown[] | []>(input: T, timeout?: number) => IPromise<{ -readonly [P in keyof T]: IPromiseResult<AwaitedValue<T[P]>>; }>>;
 
 /**
  * @internal
  * @ignore
  * Cached value for the `Promise.race` method
  */
-let _raceNativeCreator: ICachedValue<<T extends readonly unknown[] | []>(values: T, timeout?: number) => IPromise<Awaited<T[number]>>>;
+let _raceNativeCreator: ICachedValue<<T extends readonly unknown[] | []>(values: T, timeout?: number) => IPromise<AwaitedValue<T[number]>>>;
 
 /**
  * @internal
  * @ignore
  * Cached value for the `Promise.any` method
  */
-let _anyNativeCreator: ICachedValue<<T extends readonly unknown[] | []>(values: T, timeout?: number) => IPromise<Awaited<T[number]>>>;
+let _anyNativeCreator: ICachedValue<<T extends readonly unknown[] | []>(values: T, timeout?: number) => IPromise<AwaitedValue<T[number]>>>;
 
 /**
  * @internal
@@ -89,7 +89,7 @@ export function _createNativePromiseHelper<F>(name: string, func: () => ICachedV
 }
 
 /**
- * Creates a Promise instance that when resolved or rejected will execute it's pending chained operations using the
+ * Creates a Promise instance that when resolved or rejected will execute its pending chained operations using the
  * available native Promise implementation.
  * If runtime does not support native `Promise` class (or no polyfill is available) this function will fallback to using
  * `createAsyncPromise` which will resolve them __asynchronously__ using the optional provided timeout value to
@@ -99,7 +99,7 @@ export function _createNativePromiseHelper<F>(name: string, func: () => ICachedV
  * @group Native
  * @param executor - The function to be executed during the creation of the promise. Any errors thrown in the executor will
  * cause the promise to be rejected. The return value of the executor is always ignored
- * @param timeout - Optional timeout to wait before processing the items, defaults to zero.
+ * @param timeout - Optional timeout to wait before processing the items, defaults to zero, only used when Native promises are not available.
  */
 export function createNativePromise<T>(executor: PromiseExecutor<T>, timeout?: number): IPromise<T> {
     !_promiseCls && (_promiseCls = createCachedValue<PromiseConstructor>((_useNative && safe(getInst, [STR_PROMISE]).v) || null as any));
@@ -145,26 +145,42 @@ export function createNativePromise<T>(executor: PromiseExecutor<T>, timeout?: n
 
 /**
  * Returns a single asynchronous Promise instance that resolves to an array of the results from the input promises.
- * This returned promise will resolve and execute it's pending chained operations __asynchronously__ using the optional
- * provided timeout value to schedule when the chained items will be executed, or if the input contains no promises.
+ * This returned promise will resolve and execute its pending chained operations using the {@link createNativePromise | native}
+ * environment promise implementation (and its `Promise.all`, when it has one), if the runtime does not provide a native
+ * `Promise` then the optional provided timeout value will be used to schedule when the chained items will be executed.
  * It rejects immediately upon any of the input promises rejected or non-promises throwing an error,
  * and will reject with this first rejection message / error.
- * If the runtime doesn't support the Promise.all it will fallback back to an asynchronous Promise implementation.
  * @group Alias
  * @group Promise
  * @group All
  * @group Native
- * @param input - The array of promises to wait to be resolved / rejected before resolving or rejecting the new promise
- * @param timeout - Optional timeout to wait before processing the items, defaults to zero.
- * @returns
- * <ul>
- * <li> An already resolved `Promise`, if the input passed is empty.
- * <li> A pending `Promise` in all other cases. This returned promise is then resolved/rejected __synchronously__
- * (as soon as the pending items is empty) when all the promises in the given input have resolved, or if any of the
- * promises reject.
- * </ul>
+ * @param input - The array or iterable of promises and / or values to wait to be resolved / rejected before resolving or rejecting the new promise
+ * @param timeout - Optional timeout to wait before processing the items, defaults to zero, only used when Native promises are not available.
+ * @returns A `Promise` that is resolved with an array of the values (an empty array when the input passed is empty)
+ * when all the promises in the given input have resolved, or rejected when any of them rejects. When the native
+ * `Promise.all` is used the returned promise is still "pending" when it is returned, also for an empty input.
  */
-export function createNativeAllPromise<T>(input: Iterable<PromiseLike<T>>, timeout?: number): IPromise<T[]> {
+export function createNativeAllPromise<T extends readonly unknown[] | []>(input: T, timeout?: number): IPromise<{ -readonly [P in keyof T]: AwaitedValue<T[P]>; }>;
+
+/**
+ * Returns a single asynchronous Promise instance that resolves to an array of the results from the input promises.
+ * This returned promise will resolve and execute its pending chained operations using the {@link createNativePromise | native}
+ * environment promise implementation (and its `Promise.all`, when it has one), if the runtime does not provide a native
+ * `Promise` then the optional provided timeout value will be used to schedule when the chained items will be executed.
+ * It rejects immediately upon any of the input promises rejected or non-promises throwing an error,
+ * and will reject with this first rejection message / error.
+ * @group Alias
+ * @group Promise
+ * @group All
+ * @group Native
+ * @param input - The array or iterable of promises and / or values to wait to be resolved / rejected before resolving or rejecting the new promise
+ * @param timeout - Optional timeout to wait before processing the items, defaults to zero, only used when Native promises are not available.
+ * @returns A `Promise` that is resolved with an array of the values (an empty array when the input passed is empty)
+ * when all the promises in the given input have resolved, or rejected when any of them rejects. When the native
+ * `Promise.all` is used the returned promise is still "pending" when it is returned, also for an empty input.
+ */
+export function createNativeAllPromise<T>(input: Iterable<T | PromiseLike<T>>, timeout?: number): IPromise<AwaitedValue<T>[]>;
+export function createNativeAllPromise(input: any, timeout?: number): IPromise<any> {
     !_allCreator && (_allCreator = _createNativePromiseHelper("all", () => createCachedValue(_createAllPromise(createNativePromise))));
     return _allCreator.v(input, timeout);
 }
@@ -180,15 +196,19 @@ export function createNativeAllPromise<T>(input: Iterable<PromiseLike<T>>, timeo
  * @group Promise
  * @group Resolved
  * @group Native
- * @param value - The value to be used by this `Promise`. Can also be a `Promise` or a thenable to resolve.
- * @param timeout - Optional timeout to wait before processing the items, defaults to zero.
+ * @param value - Optional, the value to be used by this `Promise`, which can also be a `Promise` or a thenable to resolve. When called without a value the promise is resolved with `undefined` (an `IPromise<void>`).
+ * @param timeout - Optional timeout to wait before processing the items, defaults to zero, only used when Native promises are not available.
  */
-export const createNativeResolvedPromise: <T>(value: T, timeout?: number) => Promise<T> =  (/*#__PURE__*/_createResolvedPromise(createNativePromise));
+export const createNativeResolvedPromise: {
+    (): IPromise<void>;
+    <T>(value: T, timeout?: number): IPromise<AwaitedValue<T>>;
+    <T>(value: T | PromiseLike<T>, timeout?: number): IPromise<AwaitedValue<T>>;
+} = (/*#__PURE__*/_createResolvedPromise(createNativePromise));
 
 /**
  * Returns a single asynchronous Promise instance that is already rejected with the given reason.
- * Any chained operations will execute __asynchronously__ using the optional timeout value to schedule
- * when then chained items will be executed. (eg. `catch()`; `finally()`).
+ * Any chained operations will execute __asynchronously__ (eg. `catch()`; `finally()`), if the runtime does not
+ * provide a native `Promise` the optional timeout value is used to schedule when they will be executed.
  *
  * @function
  * @group Alias
@@ -196,13 +216,13 @@ export const createNativeResolvedPromise: <T>(value: T, timeout?: number) => Pro
  * @group Rejected
  * @group Native
  * @param reason - The rejection reason
- * @param timeout - Optional timeout to wait before processing the items, defaults to zero.
+ * @param timeout - Optional timeout to wait before processing the items, defaults to zero, only used when Native promises are not available.
  */
-export const createNativeRejectedPromise: <T = unknown>(reason: any, timeout?: number) => Promise<T> = (/*#__PURE__*/_createRejectedPromise(createNativePromise));
+export const createNativeRejectedPromise: <T = never>(reason: any, timeout?: number) => IPromise<T> = (/*#__PURE__*/_createRejectedPromise(createNativePromise));
 
 /**
  * Returns a single asynchronous Promise instance that resolves to an array of the results from the input promises.
- * This returned promise will resolve and execute it's pending chained operations using {@link createNativePromise | native}
+ * This returned promise will resolve and execute its pending chained operations using {@link createNativePromise | native}
  * environment promise implementation, if the runtime does not provide any native then the optional provided
  * timeout value will be used to schedule when the chained items will be executed or if the input contains no promises.
  * It will resolve only after all of the input promises have either resolved or rejected, and will resolve with an array
@@ -212,7 +232,7 @@ export const createNativeRejectedPromise: <T = unknown>(reason: any, timeout?: n
  * @group Promise
  * @group AllSettled
  * @group Native
- * @param values - The iterator of promises to wait to be resolved / rejected before resolving or rejecting the new promise
+ * @param input - An array of promises and / or values to wait to be resolved / rejected before resolving or rejecting the new promise
  * @param timeout - Optional timeout to wait before processing the items, defaults to zero, only used when Native promises are not available.
  * @returns A pending `Promise` that will resolve to an array of {@link IPromiseResult } objects that each describe the outcome of each promise.
  *
@@ -236,11 +256,11 @@ export const createNativeRejectedPromise: <T = unknown>(reason: any, timeout?: n
  * // ]
  * ```
  */
-export function createNativeAllSettledPromise<T>(values: Iterable<T | PromiseLike<T>>, timeout?: number): IPromise<IPromiseResult<Awaited<T>>[]>;
+export function createNativeAllSettledPromise<T extends readonly unknown[] | []>(input: T, timeout?: number): IPromise<{ -readonly [P in keyof T]: IPromiseResult<AwaitedValue<T[P]>>; }>;
 
 /**
  * Returns a single asynchronous Promise instance that resolves to an array of the results from the input promises.
- * This returned promise will resolve and execute it's pending chained operations using {@link createNativePromise | native}
+ * This returned promise will resolve and execute its pending chained operations using {@link createNativePromise | native}
  * environment promise implementation, if the runtime does not provide any native then the optional provided
  * timeout value will be used to schedule when the chained items will be executed or if the input contains no promises.
  * It will resolve only after all of the input promises have either resolved or rejected, and will resolve with an array
@@ -250,7 +270,7 @@ export function createNativeAllSettledPromise<T>(values: Iterable<T | PromiseLik
  * @group Promise
  * @group AllSettled
  * @group Native
- * @param input - An array of promises to wait to be resolved / rejected before resolving or rejecting the new promise
+ * @param values - An iterable of promises and / or values to wait to be resolved / rejected before resolving or rejecting the new promise
  * @param timeout - Optional timeout to wait before processing the items, defaults to zero, only used when Native promises are not available.
  * @returns A pending `Promise` that will resolve to an array of {@link IPromiseResult } objects that each describe the outcome of each promise.
  *
@@ -274,7 +294,9 @@ export function createNativeAllSettledPromise<T>(values: Iterable<T | PromiseLik
  * // ]
  * ```
  */
-export function createNativeAllSettledPromise<T extends readonly unknown[] | []>(input: T, timeout?: number): IPromise<{ -readonly [P in keyof T]: IPromiseResult<Awaited<T[P]>>; }> {
+export function createNativeAllSettledPromise<T>(values: Iterable<T | PromiseLike<T>>, timeout?: number): IPromise<IPromiseResult<AwaitedValue<T>>[]>;
+
+export function createNativeAllSettledPromise(input: any, timeout?: number): IPromise<any> {
     !_allNativeSettledCreator && (_allNativeSettledCreator = _createNativePromiseHelper("allSettled", () => _createAllSettledPromise(createNativePromise)));
     return _allNativeSettledCreator.v(input, timeout);
 }
@@ -291,17 +313,17 @@ export function createNativeAllSettledPromise<T extends readonly unknown[] | []>
  * @group Promise
  * @group Race
  * @group Native
- * @param values - An iterable object of promises.
+ * @param values - An array of promises and / or values.
  * @param timeout - Optional timeout to wait before processing the items, defaults to zero, only used when Native promises are not available.
  * @returns A Promise that settles with the eventual state of the first promise in the iterable to settle. In other words, it fulfills if the
  * first promise to settle is fulfilled, and rejects if the first promise to settle is rejected. The returned promise remains pending forever
  * if the iterable passed is empty. If the iterable passed is non-empty but contains no pending promises, the returned promise will settle
  * asynchronously.
  */
-export function createNativeRacePromise<T>(values: Iterable<T | PromiseLike<T>>, timeout?: number): IPromise<Awaited<T>>;
+export function createNativeRacePromise<T extends readonly unknown[] | []>(values: T, timeout?: number): IPromise<AwaitedValue<T[number]>>;
 
 /**
- * The `createNativeRacePromise` method takes an array of promises as input and returns a single Promise. This returned promise
+ * The `createNativeRacePromise` method takes an iterable of promises as input and returns a single Promise. This returned promise
  * settles with the eventual state of the first promise that settles.
  * @description The `createNativeRacePromise` method is one of the promise concurrency methods. It's useful when you want the first
  * async task to complete, but do not care about its eventual state (i.e. it can either succeed or fail).
@@ -312,17 +334,43 @@ export function createNativeRacePromise<T>(values: Iterable<T | PromiseLike<T>>,
  * @group Promise
  * @group Race
  * @group Native
- * @param values - An the array of promises.
+ * @param values - An iterable of promises and / or values.
  * @param timeout - Optional timeout to wait before processing the items, defaults to zero, only used when Native promises are not available.
  * @returns A Promise that settles with the eventual state of the first promise in the iterable to settle. In other words, it fulfills if the
  * first promise to settle is fulfilled, and rejects if the first promise to settle is rejected. The returned promise remains pending forever
  * if the iterable passed is empty. If the iterable passed is non-empty but contains no pending promises, the returned promise will settle
  * asynchronously.
  */
-export function  createNativeRacePromise<T extends readonly unknown[] | []>(values: T, timeout?: number): IPromise<Awaited<T[number]>> {
+export function createNativeRacePromise<T>(values: Iterable<T | PromiseLike<T>>, timeout?: number): IPromise<AwaitedValue<T>>;
+
+export function createNativeRacePromise(values: any, timeout?: number): IPromise<any> {
     !_raceNativeCreator && (_raceNativeCreator = _createNativePromiseHelper("race", () => _createRacePromise(createNativePromise)));
     return _raceNativeCreator.v(values, timeout);
 }
+
+/**
+ * The `createNativeAnyPromise` method takes an array of promises as input and returns a single Promise.
+ * This returned promise fulfills when any of the input's promises fulfills, with this first fulfillment value.
+ * It rejects when all of the input's promises reject (including when an empty iterable is passed), with an
+ * AggregateError containing an array of rejection reasons.
+ * @since 0.5.0
+ * @group Alias
+ * @group Promise
+ * @group Any
+ * @group Native
+ * @param values - An array of promises and / or values.
+ * @param timeout - Optional timeout to wait before processing the items, defaults to zero, only used when Native promises are not available.
+ * @returns A new Promise that is:
+ * - Already rejected, if the iterable passed is empty.
+ * - Asynchronously fulfilled, when any of the promises in the given iterable fulfills. The fulfillment value
+ * is the fulfillment value of the first promise that was fulfilled.
+ * - Asynchronously rejected, when all of the promises in the given iterable reject. The rejection reason is
+ * an AggregateError containing an array of rejection reasons in its errors property. The errors are in the
+ * order of the promises passed, regardless of completion order. If the iterable passed is non-empty but
+ * contains no pending promises, the returned promise is still asynchronously (instead of synchronously)
+ * rejected.
+ */
+export function createNativeAnyPromise<T extends readonly unknown[] | []>(values: T, timeout?: number): IPromise<AwaitedValue<T[number]>>;
 
 /**
  * The `createNativeAnyPromise` method takes an iterable of promises as input and returns a single Promise.
@@ -334,7 +382,7 @@ export function  createNativeRacePromise<T extends readonly unknown[] | []>(valu
  * @group Promise
  * @group Any
  * @group Native
- * @param values - An iterable object of promises.
+ * @param values - An iterable of promises and / or values.
  * @param timeout - Optional timeout to wait before processing the items, defaults to zero, only used when Native promises are not available.
  * @returns A new Promise that is:
  * - Already rejected, if the iterable passed is empty.
@@ -346,31 +394,9 @@ export function  createNativeRacePromise<T extends readonly unknown[] | []>(valu
  * contains no pending promises, the returned promise is still asynchronously (instead of synchronously)
  * rejected.
  */
-export function createNativeAnyPromise<T>(values: Iterable<T | PromiseLike<T>>, timeout?: number): IPromise<Awaited<T>>;
-        
-/**
- * The `createNativeAnyPromise` method takes an array of promises as input and returns a single Promise.
- * This returned promise fulfills when any of the input's promises fulfills, with this first fulfillment value.
- * It rejects when all of the input's promises reject (including when an empty iterable is passed), with an
- * AggregateError containing an array of rejection reasons.
- * @since 0.5.0
- * @group Alias
- * @group Promise
- * @group Any
- * @group Native
- * @param values - An Array promises.
- * @param timeout - Optional timeout to wait before processing the items, defaults to zero, only used when Native promises are not available.
- * @returns A new Promise that is:
- * - Already rejected, if the iterable passed is empty.
- * - Asynchronously fulfilled, when any of the promises in the given iterable fulfills. The fulfillment value
- * is the fulfillment value of the first promise that was fulfilled.
- * - Asynchronously rejected, when all of the promises in the given iterable reject. The rejection reason is
- * an AggregateError containing an array of rejection reasons in its errors property. The errors are in the
- * order of the promises passed, regardless of completion order. If the iterable passed is non-empty but
- * contains no pending promises, the returned promise is still asynchronously (instead of synchronously)
- * rejected.
- */
-export function createNativeAnyPromise<T extends readonly unknown[] | []>(values: T, timeout?: number): IPromise<Awaited<T[number]>> {
+export function createNativeAnyPromise<T>(values: Iterable<T | PromiseLike<T>>, timeout?: number): IPromise<AwaitedValue<T>>;
+
+export function createNativeAnyPromise(values: any, timeout?: number): IPromise<any> {
     !_anyNativeCreator && (_anyNativeCreator = _createNativePromiseHelper("any", () => _createAnyPromise(createNativePromise)));
     return _anyNativeCreator.v(values, timeout);
 }

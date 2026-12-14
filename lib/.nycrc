@@ -10,9 +10,12 @@
     "include": [ "**/*.ts" ],
     "exclude": [ 
         "**/test/src/**/*.ts",
+        "**/test/types-compat/**",
         "**/src/index.ts", 
         "**/src/polyfills.ts", 
         "**/types/**/*.d.ts", 
+        "**/types-ts4.0/**/*.d.ts",
+        "**/types-ts4.4/**/*.d.ts",
         "**/karma*.conf.js" 
     ],
     "report-dir": "../coverage/nyc",
