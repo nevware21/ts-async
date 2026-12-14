@@ -60,11 +60,12 @@ let _anyNativeCreator: ICachedValue<<T extends readonly unknown[] | []>(values: 
 /**
  * @internal
  * @ignore
- * Test Hook function to clear the cached values and set whether to use the native Promise class
+ * Test Hook function to clear the cached values and set whether to use the native Promise class, it only has an
+ * effect in the test build (and when the tests are run against the source), in other builds it does nothing.
  * @param useNative - Flag to determine if the native Promise class should be used if available
  */
 export function _clearPromiseCache(useNative: boolean) {
-//#ifdef _DEBUG
+//#ifdef TEST
     _useNative = !!useNative;
     _promiseCls = null as any;
     _allCreator = null as any;

@@ -224,6 +224,98 @@ describe("Validate Promise Await Usage tests", async () => {
     });
 });
 
+describe("Any helpers on a runtime without AggregateError", () => {
+    let globalObj = getGlobal() as any;
+    let aggregateDesc: PropertyDescriptor;
+
+    beforeEach(() => {
+        aggregateDesc = Object.getOwnPropertyDescriptor(globalObj, "AggregateError");
+    });
+
+    afterEach(() => {
+        _restoreAggregateError();
+    });
+
+    function _restoreAggregateError() {
+        if (aggregateDesc) {
+            Object.defineProperty(globalObj, "AggregateError", aggregateDesc);
+        } else {
+            delete globalObj["AggregateError"];
+        }
+    }
+
+    /**
+     * Waits for the promise to settle, for at most the time given, and returns its rejection reason (or a message
+     * when it is fulfilled or doesn't settle), so a promise that never settles fails the test, which then restores
+     * the global AggregateError
+     */
+    function _getRejectionWithin(promise: PromiseLike<any>, timeout: number): PromiseLike<any> {
+        return new Promise<any>((resolve) => {
+            let timer = scheduleTimeout(() => {
+                resolve("The promise didn't settle within " + timeout + " ms");
+            }, timeout);
+            promise.then(() => {
+                timer.cancel();
+                resolve("The promise was fulfilled");
+            }, (reason) => {
+                timer.cancel();
+                resolve(reason);
+            });
+        });
+    }
+
+    function _checkPackageError(rejection: any, reasons: any[], name: string) {
+        assert.ok(rejection instanceof Error, "Expected the promise to be rejected with an Error for " + name + " - " + dumpObj(rejection));
+        assert.equal(rejection.name, "AggregateError");
+        assert.equal(rejection.message, "All promises were rejected");
+        assert.equal(rejection.errors.length, reasons.length);
+        for (let lp = 0; lp < reasons.length; lp++) {
+            assert.ok(rejection.errors[lp] === reasons[lp], "Expected reason " + lp + " for " + name);
+        }
+
+        if (aggregateDesc && aggregateDesc.value) {
+            assert.ok(!(rejection instanceof aggregateDesc.value), "Expected the package's own error class for " + name);
+        }
+    }
+
+    it("reject with an error named AggregateError that holds the reasons", async () => {
+        // A reason that can't be converted to a string
+        let noToString = Object.create(null);
+
+        // The sync helper rejects within the call, so the global is restored before waiting
+        Object.defineProperty(globalObj, "AggregateError", { value: undefined, configurable: true, writable: true });
+        let thePromise = createSyncAnyPromise([ createSyncRejectedPromise("rejected1"), createSyncRejectedPromise(noToString) ]);
+        _restoreAggregateError();
+
+        _checkPackageError(await _getRejectionWithin(thePromise, 1000), [ "rejected1", noToString ], "the sync helper");
+    });
+
+    it("reject with an error named AggregateError when the global AggregateError isn't a constructor", async () => {
+        // e.g. an element with this id in an older browser, or a page's own function that throws
+        let notAConstructor: any[] = [
+            {},
+            "AggregateError",
+            function () {
+                throw new Error("Not a constructor");
+            }
+        ];
+
+        for (let lp = 0; lp < notAConstructor.length; lp++) {
+            Object.defineProperty(globalObj, "AggregateError", { value: notAConstructor[lp], configurable: true, writable: true });
+            let syncPromise = createSyncAnyPromise([ createSyncRejectedPromise("rejected1") ]);
+            let emptyPromise = createSyncAnyPromise([]);
+            // The async helper creates the error once the rejection is processed, so the global stays replaced until
+            // it settles (or the time runs out)
+            let asyncRejection = await _getRejectionWithin(createAsyncAnyPromise([ createAsyncRejectedPromise("rejected2") ]), 1000);
+            _restoreAggregateError();
+
+            _checkPackageError(await _getRejectionWithin(syncPromise, 1000), [ "rejected1" ], "the sync helper with value " + lp);
+            _checkPackageError(await _getRejectionWithin(emptyPromise, 1000), [], "an empty input with value " + lp);
+            _checkPackageError(asyncRejection, [ "rejected2" ], "the async helper with value " + lp);
+        }
+    });
+});
+
 function batchTests(testKey: string, definition: TestDefinition) {
 
     let createNewPromise = definition.creator;
@@ -348,6 +440,8 @@ function batchTests(testKey: string, definition: TestDefinition) {
     
         if (testKey !== "no-native") {
             assert.ok(promise instanceof Promise, "Check that it was a native Promise");
+        } else {
+            assert.ok(!(promise instanceof Promise), "Check that the async implementation was used when the native Promise is disabled");
         }
         
         assert.ok(isPromiseLike(promise), "Check that it was a native Promise");
@@ -2684,6 +2778,8 @@ function batchTests(testKey: string, definition: TestDefinition) {
             } catch (e) {
                 assert.deepEqual(e.errors, [],
                     "Expected the promise to be rejected with the contained exception - " + dumpObj(e));
+                assert.equal(e.name, "AggregateError", "Expected an AggregateError - " + dumpObj(e));
+                assert.equal(e.message, "All promises were rejected");
             }
         });
 
@@ -2733,6 +2829,25 @@ function batchTests(testKey: string, definition: TestDefinition) {
             } catch (e) {
                 assert.deepEqual(e.errors, ["rejected1", "rejected2", "rejected3"],
                     "Expected the promise to be rejected with the contained exception - " + dumpObj(e));
+            }
+        });
+
+        it("rejects with the runtime's AggregateError when it has one", async () => {
+            let rejection: any = null;
+            try {
+                await createAnyPromise([ createRejectedPromise("rejected1"), createRejectedPromise("rejected2") ]);
+            } catch (e) {
+                rejection = e;
+            }
+
+            let AggregateErrorCls = (getGlobal() as any).AggregateError;
+            assert.ok(rejection !== null, "Expected the promise to be rejected");
+            assert.equal(rejection.name, "AggregateError", "Expected an AggregateError - " + dumpObj(rejection));
+            assert.deepEqual(rejection.errors, [ "rejected1", "rejected2" ]);
+            // The message of Promise.any() in V8, which the other implementations also use
+            assert.equal(rejection.message, "All promises were rejected");
+            if (AggregateErrorCls) {
+                assert.ok(rejection instanceof AggregateErrorCls, "Expected the runtime's AggregateError - " + dumpObj(rejection));
             }
         });
 
