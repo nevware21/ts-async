@@ -100,3 +100,38 @@ export type PromiseCreatorFn = <T, TResult2 = never>(newExecutor: PromiseExecuto
  * ```
  */
 export type StartQueuedTaskFn<T> = (taskName?: string) => T | IPromise<T>;
+
+/**
+ * The type of the value that a promise resolves to, used by the result types of the helpers. A copy of
+ * TypeScript's built-in `Awaited<T>` type as it is defined in TypeScript 4.9 and later: a promise or other
+ * thenable is unwrapped to the type of its value, through every level of promise, and any other type is unchanged.
+ *
+ * The helpers use this type instead of the built-in one so that a declaration file that a project emits for
+ * its own functions refers to this type, rather than to `Awaited`, when they return a helper's result without
+ * a declared return type, so the project's declaration files also compile with TypeScript before 4.5.
+ *
+ * TypeScript before 4.5 is given separate copies of the published types, through the "typesVersions" field in
+ * package.json, as those versions also need a different result type for the all and allSettled helpers when the
+ * input is `any`. In the copy for TypeScript before 4.1, which can't read the recursive definition, this type
+ * unwraps only one level of promise, so in generic code `AwaitedValue<PromiseLike<T>>` is `T` there instead of
+ * `AwaitedValue<T>`.
+ * @since 0.8.0
+ * @group Promise
+ * @typeParam T - The type to unwrap, usually a promise or the type of a value passed to a helper.
+ * @example
+ * ```ts
+ * let value: AwaitedValue<IPromise<number>>;             // number
+ * let nested: AwaitedValue<IPromise<IPromise<string>>>;  // string (IPromise<string> before TypeScript 4.1)
+ * let other: AwaitedValue<boolean>;                      // boolean
+ *
+ * // A function without a declared return type; its emitted declaration is
+ * // function resolveLater<T>(value: T): IPromise<AwaitedValue<T>>
+ * export function resolveLater<T>(value: T) {
+ *     return createResolvedPromise(value);
+ * }
+ * ```
+ */
+export type AwaitedValue<T> = T extends null | undefined ? T :
+    T extends object & { then(onfulfilled: infer F, ...args: infer _): any } ?
+        F extends ((value: infer V, ...args: infer _) => any) ? AwaitedValue<V> : never :
+    T;

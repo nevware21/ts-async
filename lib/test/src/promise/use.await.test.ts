@@ -78,12 +78,12 @@ function _unhandledNodeRejection(reason: any, promise: any) {
 
 interface TestDefinition {
     creator: <T>(executor: PromiseExecutor<T>) => IPromise<T>;
-    resolved: <T>(value: T) => IPromise<T>;
+    resolved: <T>(value: T | PromiseLike<T>) => IPromise<Awaited<T>>;
     rejected: <T>(reason: any) => IPromise<T>;
     creatorAllSettled: <T>(values: Iterable<T | PromiseLike<T>>, timeout?: number) => IPromise<IPromiseResult<Awaited<T>>[]>;
     creatorRace: <T>(values: Iterable<T | PromiseLike<T>>, timeout?: number) => IPromise<Awaited<T>>;
     creatorAny: <T>(values: Iterable<T | PromiseLike<T>>, timeout?: number) => IPromise<Awaited<T>>;
-    creatorAll: <T>(input: Iterable<PromiseLike<T>>) => IPromise<T[]>;
+    creatorAll: <T>(input: Iterable<T | PromiseLike<T>>) => IPromise<Awaited<T>[]>;
     checkState: boolean;
     checkChainedState: boolean;
 }
@@ -2035,18 +2035,18 @@ function batchTests(testKey: string, definition: TestDefinition) {
     describe("createAllPromise", () => {
         it("check create all with nothing", async () => {
             let promise = createAllPromise([]);
-    
+
             let values = await promise;
             assert.ok(values, "A values object should have been returned");
             assert.equal(values.length, 0, "No elements should have been returned");
-    
+
             let values2 = await promise;
             assert.ok(values, "A values object should have been returned");
             assert.equal(values.length, 0, "No elements should have been returned");
-    
+
             assert.ok(values === values2);
         });
-    
+
         it("check create all with values resolved in the reverse order", async () => {
             let promise = createAllPromise([
                 createNewPromise((resolve, reject) => {
@@ -2060,20 +2060,20 @@ function batchTests(testKey: string, definition: TestDefinition) {
                     }, 0)
                 })
             ]);
-    
+
             let values = await promise;
             assert.ok(values, "A values object should have been returned");
             assert.equal(values.length, 2, "Two elements should have been returned");
             assert.equal(values[0], 21);
             assert.equal(values[1], 42);
-    
+
             let values2 = await promise;
             assert.ok(values2, "A values object should have been returned");
             assert.equal(values2.length, 2, "Two elements should have been returned");
-    
+
             assert.ok(values === values2);
         });
-    
+
         it("check create all with values resolved in the order", async () => {
             let promise = createAllPromise([
                 createNewPromise((resolve, reject) => {
@@ -2087,13 +2087,13 @@ function batchTests(testKey: string, definition: TestDefinition) {
                     }, 5)
                 })
             ]);
-    
+
             let values = await promise;
             assert.ok(values, "A values object should have been returned");
             assert.equal(values.length, 2, "Two elements should have been returned");
             assert.equal(values[0], 21);
             assert.equal(values[1], 42);
-    
+
             let values2 = await promise;
             assert.ok(values2, "A values object should have been returned");
             assert.equal(values2.length, 2, "Two elements should have been returned");
