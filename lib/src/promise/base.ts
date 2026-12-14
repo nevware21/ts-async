@@ -34,7 +34,7 @@ const UNHANDLED_REJECTION = NODE_UNHANDLED_REJECTION.toLowerCase();
 let _currentPromiseId: number[] = [];
 let _uniquePromiseId = 0;
 let _unhandledRejectionTimeout = 10;
-let _aggregationError: ICachedValue<any>;
+let _aggregateError: any;
 
 /**
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PromiseRejectionEvent)
@@ -94,12 +94,19 @@ function _forEachItem(input: any, processItem: (item: any, idx: number) => void)
 }
 
 /*#__NO_SIDE_EFFECTS__*/
-function _createAggregationError(values: any[]) {
-    !_aggregationError && (_aggregationError = createCachedValue(safe(getInst, ["AggregationError"]).v || createCustomError("AggregationError", (self, args) => {
-        self.errors = args[0];
-    })));
+function _createAggregateError(values: any[]) {
+    // The message of the native Promise.any() (in V8)
+    let message = "All promises were rejected";
 
-    return new _aggregationError.v(values);
+    // The runtime's AggregateError, when it creates the error, as a page may have a global of this name that isn't a
+    // constructor (e.g. an element with this id in an older browser), and the promise would then never settle.
+    // Otherwise an error class of the same name whose message is the one passed (as with the runtime's class), not
+    // the reasons converted to a string, which throws for a reason without a toString (e.g. an object created with
+    // Object.create(null))
+    return safe(() => new (getInst<any>("AggregateError"))(values, message)).v ||
+        new (_aggregateError = _aggregateError || createCustomError("AggregateError", (self, args) => {
+            self.errors = args[0];
+        }, null, (args) => [ args[1] ]))(values, message);
 }
 
 /**
@@ -663,7 +670,7 @@ export function  _createAnyPromise(newPromise: PromiseCreatorFn, ..._args: any[]
                     }
 
                     if (--pending === 0 && !isDone) {
-                        reject(_createAggregationError(theErros));
+                        reject(_createAggregateError(theErros));
                     }
                 });
             }
@@ -675,7 +682,7 @@ export function  _createAnyPromise(newPromise: PromiseCreatorFn, ..._args: any[]
                 pending--;
                 if (pending === 0 && !isDone) {
                     // All promises were either resolved or where not a promise
-                    reject(_createAggregationError(theErros));
+                    reject(_createAggregateError(theErros));
                 }
             } catch (e) {
                 reject(e);
