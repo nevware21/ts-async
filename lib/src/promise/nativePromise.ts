@@ -11,7 +11,7 @@ import { _createAllPromise, _createAllSettledPromise, _createAnyPromise, _create
 import { IPromise } from "../interfaces/IPromise";
 import { ePromiseState, STRING_STATES } from "../internal/state";
 import { AwaitedValue, PromiseExecutor } from "../interfaces/types";
-import { isFunction, objDefineProp, throwTypeError, getInst, ICachedValue, createCachedValue, safe } from "@nevware21/ts-utils";
+import { isFunction, objDefineProp, objHasOwnProperty, throwTypeError, getInst, ICachedValue, createCachedValue, safe } from "@nevware21/ts-utils";
 import { STR_PROMISE } from "../internal/constants";
 import { IPromiseResult } from "../interfaces/IPromiseResult";
 
@@ -95,6 +95,12 @@ export function _createNativePromiseHelper<F>(name: string, func: () => ICachedV
  * If runtime does not support native `Promise` class (or no polyfill is available) this function will fallback to using
  * `createAsyncPromise` which will resolve them __asynchronously__ using the optional provided timeout value to
  * schedule when the chained items will be executed.
+ * When the native implementation is used, the `state` of the promise is "resolved" as soon as it is resolved, and it
+ * stays "resolved" when the native promise then rejects: when it is resolved with a promise or other thenable that it
+ * follows (where the other implementations report "resolving" until the thenable settles) and that rejects, with a
+ * value whose `then` property throws when read, or with the promise itself. When the global `Promise` class already
+ * reports the state of its promises (e.g. the `PolyPromise` class that the polyfills install on a runtime without a
+ * native `Promise`), the promise reports that state instead.
  * @group Alias
  * @group Promise
  * @group Native
@@ -137,9 +143,14 @@ export function createNativePromise<T>(executor: PromiseExecutor<T>, timeout?: n
 
     }) as IPromise<T>;
 
-    objDefineProp(thePromise, "state", {
-        get: _strState
-    });
+    // A Promise class that isn't native (e.g. the PolyPromise class that the polyfills install as the global Promise
+    // on a runtime without one) can already report the state of each of its promises as its own property, which is
+    // kept. A state property that the promise only inherits (e.g. from its prototype) is replaced
+    if (!objHasOwnProperty(thePromise, "state")) {
+        objDefineProp(thePromise, "state", {
+            get: _strState
+        });
+    }
 
     return thePromise;
 }
