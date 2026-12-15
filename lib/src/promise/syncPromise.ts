@@ -84,8 +84,10 @@ export function createSyncAllPromise(input: any): IPromise<any> {
 }
 
 /**
- * Returns a single synchronous Promise instance that is already resolved with the given value. If the value passed is
- * a promise then that promise is returned instead of creating a new synchronous promise instance.
+ * Returns a promise resolved with the given value: if the value is a promise (a native `Promise`, or an object or
+ * function with `then()`, `catch()` and `finally()` functions) it is returned unchanged; if it is any other thenable a new synchronous
+ * promise instance follows it, adopting its eventual state; otherwise a new synchronous promise instance is fulfilled
+ * with the value.
  * If a new instance is returned then any chained operations will execute __synchronously__ at the point of being
  * added (calling `then()`).
  *
