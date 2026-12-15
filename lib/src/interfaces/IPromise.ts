@@ -41,7 +41,12 @@ export interface IPromise<T> extends PromiseLike<T>, Promise<T> {
      * <li> <b>"pending"</b>: The promise is not yet in a completed state (neither "rejected"; or "resolved").</li>
      * <li> <b>"resolving"</b>: The promise has been resolved with another promise (or thenable) and is following
      * its state, like "pending" it is not yet in a completed state and will become "resolved" or "rejected"
-     * once the followed promise settles.</li>
+     * once the followed promise settles. A promise created with the {@link createNativePromise | native}
+     * implementation (also the default implementation) doesn't report this state: it is "resolved" as soon as it
+     * is resolved, also with another promise, and stays "resolved" when the native promise then rejects (e.g.
+     * when the promise it follows rejects), unless the global `Promise` class reports the state of its own
+     * promises (e.g. the `PolyPromise` class that the polyfills install on a runtime without a native `Promise`),
+     * whose state it then reports, including "resolving".</li>
      * <li> <b>"resolved"</b>: The promise is in the resolved state.</li>
      * <li> <b>"rejected"</b>: The promise is in the rejected state.</li>
      * </ul>

@@ -211,8 +211,11 @@ export let PolyPromise = (/*#__PURE__*/(function () {
         if (toStringTagSymbol) {
             this[toStringTagSymbol] = "Promise";
         }
-        // Re-Expose the state of the underlying promise
+        // Re-Expose the state of the underlying promise. It is configurable, as the createNativePromise of an older
+        // version of this package (e.g. one that another library bundles) redefines the state of each promise it
+        // creates with the global Promise class, which is this class once the polyfills install it
         objDefineProp(this, "state", {
+            configurable: true,
             get: function() {
                 return this._$.state;
             }

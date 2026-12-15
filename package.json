@@ -71,7 +71,7 @@
         "npm-publish": "publish-npm -c ./publish-groups.json",
         "preproc-restore": "ts-preproc-restore -c ./preproc.json",
         "size": "size-limit",
-        "size-check": "node lib/test/bundle-size-check.js && node lib/test/bundle-pure-annotations-check.js",
+        "size-check": "node lib/test/bundle-size-check.js && node lib/test/bundle-pure-annotations-check.js && node lib/test/bundle-es5-check.js",
         "types-compat-check": "node lib/test/types-compat-check.js",
         "link-check": "node lib/test/readme-links-check.mjs",
         "readme-link-check": "npm run docs && npm run link-check"
@@ -113,6 +113,7 @@
         "@types/sinon": "^22.0.0",
         "@typescript-eslint/eslint-plugin": "^7.14.1",
         "@typescript-eslint/parser": "^7.14.1",
+        "acorn": "^8.16.0",
         "copyfiles": "^2.4.1",
         "eslint": "^8.56.0",
         "eslint-formatter-codeframe": "^7.32.1",

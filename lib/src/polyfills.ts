@@ -8,30 +8,39 @@
  */
 
 import { createAsyncAllPromise, createAsyncAllSettledPromise, createAsyncRejectedPromise, createAsyncResolvedPromise } from "./promise/asyncPromise";
-import { objForEachKey } from "@nevware21/ts-utils";
+import { getGlobal, objForEachKey, setMicroTaskFallbackOptions } from "@nevware21/ts-utils";
 import { PolyPromise } from "./polyfills/promise";
-
-declare var Promise: any;
+import { STR_PROMISE } from "./internal/constants";
 
 (function () {
     const promisePolyfills = {
         "all": createAsyncAllPromise,
-        "resolved": createAsyncResolvedPromise,
-        "rejected": createAsyncRejectedPromise,
+        "resolve": createAsyncResolvedPromise,
+        "reject": createAsyncRejectedPromise,
         "allSettled": createAsyncAllSettledPromise
     };
 
-    if (!Promise) {
-        Promise = PolyPromise;
+    // Read and set the Promise class through the global object: a runtime without a Promise class (e.g. an ES5
+    // runtime) has no "Promise" binding, so reading or assigning the name would throw a ReferenceError. Without a
+    // global object (no globalThis, self, window or global) the class can only be read through its name
+    let gbl: any = getGlobal();
+    let PromiseClass = gbl ? gbl[STR_PROMISE] : (typeof Promise !== "undefined" ? Promise : null);
+    if (!PromiseClass || !PromiseClass.resolve) {
+        // Without queueMicrotask, scheduleMicrotask() schedules with the resolve() of the global Promise class, which is
+        // now the one added below, whose promises schedule their own chained operations with scheduleMicrotask(), so
+        // neither would ever run: schedule them with a timer instead
+        setMicroTaskFallbackOptions({ useTimeout: true });
+    }
+
+    if (!PromiseClass) {
+        // Without a global object the class can't be installed, so this throws a TypeError
+        gbl[STR_PROMISE] = PolyPromise;
     } else {
         // Add Object polyfills
-        let PromiseClass = Promise;
-        if (PromiseClass) {
-            objForEachKey(promisePolyfills, (key, value) => {
-                if (!PromiseClass[key]) {
-                    PromiseClass[key] = value;
-                }
-            });
-        }
+        objForEachKey(promisePolyfills, (key, value) => {
+            if (!PromiseClass[key]) {
+                PromiseClass[key] = value;
+            }
+        });
     }
 })();
