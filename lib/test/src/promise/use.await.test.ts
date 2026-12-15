@@ -224,6 +224,138 @@ describe("Validate Promise Await Usage tests", async () => {
     });
 });
 
+describe("Native promise helpers when the global Promise is the PolyPromise class", () => {
+    afterEach(() => {
+        _clearPromiseCache(true);
+    });
+
+    it("create PolyPromise instances that report their own state", async () => {
+        let globalObj = getGlobal() as any;
+        let promiseDesc = Object.getOwnPropertyDescriptor(globalObj, "Promise");
+        let resolved: IPromise<number>;
+        let rejected: IPromise<number>;
+        let pending: IPromise<number>;
+
+        // As the polyfills do on a runtime without a native Promise: a PolyPromise instance already has a state property
+        _clearPromiseCache(true);
+        Object.defineProperty(globalObj, "Promise", { value: PolyPromise, configurable: true, writable: true });
+        try {
+            resolved = createNativePromise<number>((resolve) => {
+                resolve(42);
+            });
+            rejected = createNativePromise<number>((resolve, reject) => {
+                reject(new Error("Rejected"));
+            });
+            pending = createNativePromise<number>(() => {
+                // Never settles
+            });
+        } finally {
+            if (promiseDesc) {
+                Object.defineProperty(globalObj, "Promise", promiseDesc);
+            } else {
+                delete globalObj["Promise"];
+            }
+        }
+
+        assert.ok(resolved instanceof PolyPromise, "Expected the global PolyPromise class to be used");
+        assert.equal(await resolved, 42);
+        assert.equal(resolved.state, "resolved");
+        assert.equal(await rejected.catch((e) => e.message), "Rejected");
+        assert.equal(rejected.state, "rejected");
+        assert.equal(pending.state, "pending");
+    });
+
+    it("create PolyPromise instances whose state an older version of createNativePromise can redefine", async () => {
+        // An older version of this package (e.g. one that another library bundles) defines the state of each promise
+        // that its createNativePromise creates with the global Promise class, which is the PolyPromise class once the
+        // polyfills install it on a runtime without a native Promise
+        let thePromise: any = new PolyPromise<number>((resolve) => {
+            resolve(42);
+        });
+        let olderState = "pending";
+        Object.defineProperty(thePromise, "state", {
+            get: () => olderState
+        });
+
+        assert.equal(thePromise.state, "pending");
+        assert.equal(await thePromise, 42);
+    });
+
+    it("define the state of a promise that only inherits a state property", async () => {
+        let globalObj = getGlobal() as any;
+        let promiseDesc = Object.getOwnPropertyDescriptor(globalObj, "Promise");
+        let NativePromise = Promise;
+        // A Promise class whose promises inherit a state property that isn't their state
+        let protoWithState = Object.create(NativePromise.prototype, {
+            state: { value: "inherited", configurable: true }
+        });
+        let TestPromise: any = function (executor: any) {
+            let thePromise = new NativePromise(executor);
+            Object.setPrototypeOf(thePromise, protoWithState);
+            return thePromise;
+        };
+        TestPromise.prototype = protoWithState;
+        let resolved: IPromise<number>;
+        let pending: IPromise<number>;
+
+        _clearPromiseCache(true);
+        Object.defineProperty(globalObj, "Promise", { value: TestPromise, configurable: true, writable: true });
+        try {
+            resolved = createNativePromise<number>((resolve) => {
+                resolve(42);
+            });
+            pending = createNativePromise<number>(() => {
+                // Never settles
+            });
+        } finally {
+            if (promiseDesc) {
+                Object.defineProperty(globalObj, "Promise", promiseDesc);
+            } else {
+                delete globalObj["Promise"];
+            }
+        }
+
+        assert.ok(resolved instanceof TestPromise, "Expected the global Promise class to be used");
+        assert.equal(await resolved, 42);
+        assert.equal(resolved.state, "resolved");
+        assert.equal(pending.state, "pending");
+    });
+
+    it("keep the state of a promise that has its own state property", async () => {
+        let globalObj = getGlobal() as any;
+        let promiseDesc = Object.getOwnPropertyDescriptor(globalObj, "Promise");
+        let NativePromise = Promise;
+        // A Promise class whose promises have their own state property, which can't be redefined, as the promises of
+        // the PolyPromise class of v0.7.0
+        let TestPromise: any = function (executor: any) {
+            let thePromise = new NativePromise(executor);
+            Object.defineProperty(thePromise, "state", {
+                get: () => "own"
+            });
+            return thePromise;
+        };
+        TestPromise.prototype = NativePromise.prototype;
+        let resolved: IPromise<number>;
+
+        _clearPromiseCache(true);
+        Object.defineProperty(globalObj, "Promise", { value: TestPromise, configurable: true, writable: true });
+        try {
+            resolved = createNativePromise<number>((resolve) => {
+                resolve(42);
+            });
+        } finally {
+            if (promiseDesc) {
+                Object.defineProperty(globalObj, "Promise", promiseDesc);
+            } else {
+                delete globalObj["Promise"];
+            }
+        }
+
+        assert.equal(resolved.state, "own", "Expected the promise to keep its own state");
+        assert.equal(await resolved, 42);
+    });
+});
+
 describe("Any helpers on a runtime without AggregateError", () => {
     let globalObj = getGlobal() as any;
     let aggregateDesc: PropertyDescriptor;
