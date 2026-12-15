@@ -365,6 +365,24 @@ describe("Promise helper types", () => {
             assert.equal(await _expectType<IPromise<number>>()(PolyPromise.resolve(_getCount(1)), true), 1);
         });
 
+        it("with a thenable resolve to the awaited type and return a full promise", async () => {
+            let thenable: PromiseLike<string> = {
+                then: function (onFulfilled: any) {
+                    onFulfilled("thenable");
+                    return this;
+                }
+            };
+
+            let promise = _expectType<IPromise<string>>()(createResolvedPromise(thenable), true);
+            assert.equal(typeof promise.catch, "function");
+            assert.equal(typeof promise.finally, "function");
+            assert.equal(await promise.finally(() => {}), "thenable");
+
+            let nativePromise = _expectType<IPromise<string>>()(createNativeResolvedPromise(thenable), true);
+            assert.equal(typeof nativePromise.finally, "function");
+            assert.equal(await nativePromise, "thenable");
+        });
+
         it("with a union of promises or values resolve to the union of the awaited types", async () => {
             // Returned by functions, as a variable initialized with one member of the union is narrowed to it
             let promises = _getPromiseUnion();

@@ -52,8 +52,43 @@ function _unhandledrejection(event: any) {
         prefix = arguments[1].toString() + " :: ";
     }
 
-    _unhandledEvents.push(prefix + dumpObj(event));
+    _unhandledEvents.push(prefix + dumpObj(event) + (event && event.reason ? " :: " + dumpObj(event.reason) : ""));
     //console.log("Unhandled Rejection received: " + prefix + dumpObj(event));
+}
+
+/**
+ * Returns whether an unhandled rejection has been reported with a reason whose description includes the message
+ */
+function _hasUnhandledReason(message: string) {
+    let found = false;
+    arrForEach(_unhandledEvents, (evt) => {
+        if ((evt && evt.reason ? dumpObj(evt.reason) : String(evt)).indexOf(message) !== -1) {
+            found = true;
+            return -1;
+        }
+    });
+
+    return found;
+}
+
+/**
+ * Calls the function while the global Set is the value passed, as on a runtime without a Set (undefined) or on a
+ * page that defines its own function named Set, and returns its result
+ */
+function _withGlobalSet<T>(value: any, fn: () => T): T {
+    let globalObj = getGlobal() as any;
+    let setDesc = Object.getOwnPropertyDescriptor(globalObj, "Set");
+
+    Object.defineProperty(globalObj, "Set", { value: value, configurable: true, writable: true });
+    try {
+        return fn();
+    } finally {
+        if (setDesc) {
+            Object.defineProperty(globalObj, "Set", setDesc);
+        } else {
+            delete globalObj["Set"];
+        }
+    }
 }
 
 function _unhandledNodeRejection(reason: any, promise: any) {
@@ -444,6 +479,115 @@ describe("Any helpers on a runtime without AggregateError", () => {
             _checkPackageError(await _getRejectionWithin(syncPromise, 1000), [ "rejected1" ], "the sync helper with value " + lp);
             _checkPackageError(await _getRejectionWithin(emptyPromise, 1000), [], "an empty input with value " + lp);
             _checkPackageError(asyncRejection, [ "rejected2" ], "the async helper with value " + lp);
+        }
+    });
+});
+
+describe("Default helpers with a creator that doesn't catch an error of its executor", () => {
+    afterEach(() => {
+        setCreatePromiseImpl(null as any);
+    });
+
+    it("return a promise that is rejected with the error of the input", async () => {
+        let NativePromise: any = (getGlobal() as any)["Promise"];
+        // e.g. a creator that calls the executor once it has the functions of a deferred promise
+        setCreatePromiseImpl(<T>(executor: PromiseExecutor<T>) => {
+            let theResolve: any;
+            let theReject: any;
+            let promise = new NativePromise((resolve: any, reject: any) => {
+                theResolve = resolve;
+                theReject = reject;
+            });
+
+            executor(theResolve, theReject);
+            return promise;
+        });
+
+        let helpers: { [name: string]: (input: any) => PromiseLike<any> } = {
+            all: createAllPromise,
+            allSettled: createAllSettledPromise,
+            race: createRacePromise,
+            any: createAnyPromise
+        };
+
+        for (let name in helpers) {
+            let nativePromise = NativePromise.resolve(1);
+            nativePromise.then = function () {
+                throw new Error("Simulated then error");
+            };
+
+            let inputs: { [message: string]: any } = {
+                "Input is not an iterable": 42,
+                "Simulated then error": [ nativePromise ]
+            };
+
+            for (let message in inputs) {
+                let promise: PromiseLike<any>;
+                try {
+                    promise = helpers[name](inputs[message]);
+                } catch (e) {
+                    assert.fail("Expected " + name + " to return a promise, it threw " + dumpObj(e));
+                }
+
+                let rejection: any;
+                await promise.then(() => {
+                    assert.fail("Expected " + name + " to reject");
+                }, (reason) => {
+                    rejection = reason;
+                });
+                assert.equal(rejection && rejection.message, message, "Expected " + name + " to reject with the error of the input");
+            }
+        }
+    });
+});
+
+describe("All, race and any helpers with a timeout and an item that is a thenable", () => {
+    afterEach(() => {
+        setCreatePromiseImpl(null as any);
+    });
+
+    it("use the result of a thenable before that of an item that settles later", async () => {
+        // The timeout is for the operations chained to the helper's promise, so it must not delay the result of a thenable,
+        // or of a thenable that it resolves with, as the result of the item that settles later would then be used
+        let theTimeout = 60;
+        let sets: { [name: string]: { all: any, race: any, any: any, creator?: any } } = {
+            async: { all: createAsyncAllPromise, race: createAsyncRacePromise, any: createAsyncAnyPromise },
+            idle: { all: createIdleAllPromise, race: createIdleRacePromise, any: createIdleAnyPromise },
+            "default with createAsyncPromise": { all: createAllPromise, race: createRacePromise, any: createAnyPromise, creator: createAsyncPromise },
+            "default with createIdlePromise": { all: createAllPromise, race: createRacePromise, any: createAnyPromise, creator: createIdlePromise }
+        };
+
+        // Start (and follow) all of them before waiting, as each takes at least the timeout
+        let results: { [desc: string]: PromiseLike<any> } = {};
+        for (let name in sets) {
+            let helpers = sets[name];
+            setCreatePromiseImpl(helpers.creator || null);
+
+            for (let isNested of [ false, true ]) {
+                let desc = name + (isNested ? " nested" : "");
+                let createItems = (isRejected: boolean) => {
+                    let thenable: any = {
+                        then: (resolve: any, reject: any) => {
+                            (isRejected ? reject : resolve)("thenable");
+                        }
+                    };
+
+                    return [
+                        isNested ? { then: (resolve: any) => resolve(thenable) } : thenable,
+                        new Promise<any>((resolve, reject) => {
+                            setTimeout(() => (isRejected ? reject : resolve)("later"), theTimeout / 3);
+                        })
+                    ];
+                };
+
+                results["race - " + desc] = Promise.resolve(helpers.race(createItems(false), theTimeout));
+                results["any - " + desc] = Promise.resolve(helpers.any(createItems(false), theTimeout));
+                results["all - " + desc] = Promise.resolve(helpers.all(createItems(true), theTimeout)).then(null, (reason: any) => reason);
+            }
+        }
+
+        for (let desc in results) {
+            assert.equal(await results[desc], "thenable", "Expected the first result for " + desc);
         }
     });
 });
@@ -2237,6 +2381,796 @@ function batchTests(testKey: string, definition: TestDefinition) {
         });
     });
 
+    describe("following a thenable that is a cycle", () => {
+        // The native Promise (also used by the default helpers) follows the cycle forever, the other implementations
+        // reject with a TypeError, as Promises/A+ encourages
+        let detectsCycles = [ "async", "idle", "idle-def", "sync", "polyfill", "no-native" ].indexOf(testKey) !== -1;
+
+        it("rejects with a TypeError when a thenable resolves with itself", async function () {
+            if (!detectsCycles) {
+                this.skip();
+            }
+
+            let thenCalls = 0;
+            let thenable: any = {
+                then: function (onFulfilled: any) {
+                    thenCalls++;
+                    onFulfilled(thenable);
+                }
+            };
+
+            await _expectTypeErrorRejection(createResolvedPromise(thenable), "a thenable that resolves with itself");
+            assert.equal(thenCalls, 1, "Expected the thenable to be followed once");
+        });
+
+        it("rejects with a TypeError when two thenables resolve with each other", async function () {
+            if (!detectsCycles) {
+                this.skip();
+            }
+
+            let first: any = {
+                then: function (onFulfilled: any) {
+                    onFulfilled(second);
+                }
+            };
+            let second: any = {
+                then: function (onFulfilled: any) {
+                    onFulfilled(first);
+                }
+            };
+
+            await _expectTypeErrorRejection(createResolvedPromise(first), "thenables that resolve with each other");
+        });
+
+        it("rejects with a TypeError when three thenables resolve with each other in turn", async function () {
+            if (!detectsCycles) {
+                this.skip();
+            }
+
+            let thenCalls = 0;
+            function _createThenable(getNext: () => any) {
+                return {
+                    then: function (onFulfilled: any, onRejected: any) {
+                        thenCalls++;
+                        if (thenCalls > 6) {
+                            // Stop following a cycle that isn't detected, so the test fails instead of never settling
+                            onRejected(new Error("The cycle was not detected"));
+                        } else {
+                            onFulfilled(getNext());
+                        }
+                    }
+                };
+            }
+
+            let first: any = _createThenable(() => second);
+            let second: any = _createThenable(() => third);
+            let third: any = _createThenable(() => first);
+
+            await _expectTypeErrorRejection(createResolvedPromise(first), "three thenables that resolve with each other in turn");
+            assert.equal(thenCalls, 3, "Expected each thenable to be followed once");
+        });
+
+        it("rejects with a TypeError when a thenable resolves with itself later", async function () {
+            if (!detectsCycles) {
+                this.skip();
+            }
+
+            let thenable: any = {
+                then: function (onFulfilled: any) {
+                    scheduleTimeout(() => {
+                        onFulfilled(thenable);
+                    }, 0);
+                }
+            };
+
+            await _expectTypeErrorRejection(createResolvedPromise(thenable), "a thenable that resolves with itself later");
+        });
+
+        it("rejects with a TypeError when two thenables resolve with each other on a runtime without a Set", async function () {
+            if (!detectsCycles) {
+                this.skip();
+            }
+
+            let thenCalls = 0;
+            function _createThenable(getNext: () => any) {
+                return {
+                    then: function (onFulfilled: any, onRejected: any) {
+                        thenCalls++;
+                        if (thenCalls > 4) {
+                            // Stop following a cycle that isn't detected, so the test fails instead of never settling
+                            onRejected(new Error("The cycle was not detected"));
+                        } else {
+                            // Resolve later, so the cycle is also checked after the global Set is restored
+                            scheduleTimeout(() => {
+                                onFulfilled(getNext());
+                            }, 0);
+                        }
+                    }
+                };
+            }
+
+            let first: any = _createThenable(() => second);
+            let second: any = _createThenable(() => first);
+
+            // The promise creates the collection of the thenables it follows when it follows the first one, which is
+            // an array without a Set
+            let thePromise = _withGlobalSet(undefined, () => createResolvedPromise(first));
+
+            await _expectTypeErrorRejection(thePromise, "thenables that resolve with each other without a Set");
+            assert.equal(thenCalls, 2, "Expected each thenable to be followed once");
+        });
+
+        it("rejects with a TypeError when later thenables resolve with each other on a runtime without a Set", async function () {
+            if (!detectsCycles) {
+                this.skip();
+            }
+
+            let thenCalls = 0;
+            function _createThenable(getNext: () => any) {
+                return {
+                    then: function (onFulfilled: any, onRejected: any) {
+                        thenCalls++;
+                        if (thenCalls > 6) {
+                            // Stop following a cycle that isn't detected, so the test fails instead of overflowing the stack
+                            onRejected(new Error("The cycle was not detected"));
+                        } else {
+                            onFulfilled(getNext());
+                        }
+                    }
+                };
+            }
+
+            // The cycle doesn't include the first thenable, so the array must also keep each later thenable
+            let first: any = _createThenable(() => second);
+            let second: any = _createThenable(() => third);
+            let third: any = _createThenable(() => second);
+
+            let thePromise = _withGlobalSet(undefined, () => createResolvedPromise(first));
+
+            await _expectTypeErrorRejection(thePromise, "later thenables that resolve with each other without a Set");
+            assert.equal(thenCalls, 3, "Expected each thenable to be followed once");
+        });
+
+        it("follows thenables when the global Set isn't a working Set", async function () {
+            // Each Set is checked in turn, which the idle implementations can defer
+            this.timeout(10000);
+
+            // e.g. a page's own function named Set, which needs an argument (so adding a value throws), returns an
+            // object without the add and has functions (or only one of them), or throws, or whose has function
+            // always returns true, or always returns false (it keeps nothing), or throws
+            let PageSet: any = function (this: any, values: any[]) {
+                this.values = values;
+            };
+            PageSet.prototype.add = function (value: any) {
+                this.values.push(value);
+            };
+            PageSet.prototype.has = function (value: any) {
+                return this.values.indexOf(value) !== -1;
+            };
+
+            let notASet: any[] = [
+                function (this: any, key: any, value: any) {
+                    this.key = key;
+                    this.value = value;
+                },
+                function () {
+                    throw new Error("Not a Set");
+                },
+                PageSet,
+                function (this: any) {
+                    this.add = function () {
+                        // Doesn't keep the value
+                    };
+                },
+                function (this: any) {
+                    this.has = function () {
+                        return false;
+                    };
+                },
+                function (this: any) {
+                    this.add = function () {
+                        // Doesn't keep the value
+                    };
+                    this.has = function () {
+                        return true;
+                    };
+                },
+                function (this: any) {
+                    this.add = function () {
+                        // Doesn't keep the value
+                    };
+                    this.has = function () {
+                        return false;
+                    };
+                },
+                function (this: any) {
+                    this.add = function () {
+                        // Doesn't keep the value
+                    };
+                    this.has = function () {
+                        throw new Error("Not a Set");
+                    };
+                }
+            ];
+
+            for (let lp = 0; lp < notASet.length; lp++) {
+                let thenCalls = 0;
+                let inner: any = {
+                    then: function (onFulfilled: any) {
+                        onFulfilled(42);
+                    }
+                };
+                let outer: any = {
+                    then: function (onFulfilled: any) {
+                        onFulfilled(inner);
+                    }
+                };
+                let thenable: any = {
+                    then: function (onFulfilled: any, onRejected: any) {
+                        thenCalls++;
+                        if (thenCalls > 4) {
+                            // Stop following a cycle that isn't detected, so the test fails instead of overflowing the stack
+                            onRejected(new Error("The cycle was not detected"));
+                        } else {
+                            onFulfilled(thenable);
+                        }
+                    }
+                };
+
+                let followed = _withGlobalSet(notASet[lp], () => createResolvedPromise<number>(outer));
+                assert.equal(await followed, 42, "Expected the nested thenables to be followed with Set " + lp);
+                if (detectsCycles) {
+                    let cycle = _withGlobalSet(notASet[lp], () => createResolvedPromise(thenable));
+                    await _expectTypeErrorRejection(cycle, "a thenable that resolves with itself with Set " + lp);
+                }
+            }
+        });
+
+        it("rejects when the global Set throws for a later thenable", async function () {
+            if (!detectsCycles) {
+                this.skip();
+            }
+
+            // e.g. a page's own function named Set whose instances only hold one value: the promise rejects with
+            // the error of its add function, where it would otherwise never settle
+            let OneValueSet: any = function (this: any) {
+                this.values = [];
+            };
+            OneValueSet.prototype.add = function (value: any) {
+                if (this.values.length) {
+                    throw new Error("Only one value");
+                }
+
+                this.values.push(value);
+            };
+            OneValueSet.prototype.has = function (value: any) {
+                return this.values.indexOf(value) !== -1;
+            };
+
+            let inner: any = {
+                then: function (onFulfilled: any) {
+                    onFulfilled(42);
+                }
+            };
+            let outer: any = {
+                then: function (onFulfilled: any) {
+                    onFulfilled(inner);
+                }
+            };
+
+            // The promise creates its Set when it follows the first thenable, and adds the second one to it
+            let followed = _withGlobalSet(OneValueSet, () => createResolvedPromise<number>(outer));
+            let reason: any;
+            try {
+                await followed;
+            } catch (e) {
+                reason = e;
+            }
+
+            assert.ok(reason, "Expected the promise to be rejected");
+            assert.equal(reason.message, "Only one value", "Expected the error of the Set's add function");
+        });
+
+        it("detects a cycle without a Set when arrays have add and has functions", async function () {
+            if (!detectsCycles) {
+                this.skip();
+            }
+
+            // e.g. a page that adds these functions to arrays, which the Set polyfill of the thenables must not use
+            let arrayProto: any = Array.prototype;
+            let thenCalls = 0;
+            let thenable: any = {
+                then: function (onFulfilled: any, onRejected: any) {
+                    thenCalls++;
+                    if (thenCalls > 4) {
+                        // Stop following a cycle that isn't detected, so the test fails instead of overflowing the stack
+                        onRejected(new Error("The cycle was not detected"));
+                    } else {
+                        onFulfilled(thenable);
+                    }
+                }
+            };
+            let inner: any = {
+                then: function (onFulfilled: any) {
+                    onFulfilled(42);
+                }
+            };
+            let outer: any = {
+                then: function (onFulfilled: any) {
+                    onFulfilled(inner);
+                }
+            };
+            let cycle: IPromise<any>;
+            let followed: IPromise<number>;
+
+            Object.defineProperty(arrayProto, "add", {
+                value: function () {
+                    throw new Error("Not the add function of a Set");
+                },
+                configurable: true,
+                writable: true
+            });
+            Object.defineProperty(arrayProto, "has", {
+                value: function () {
+                    return false;
+                },
+                configurable: true,
+                writable: true
+            });
+            try {
+                // These implementations follow the thenables within the call, while the functions are defined
+                cycle = _withGlobalSet(undefined, () => createResolvedPromise(thenable));
+                followed = _withGlobalSet(undefined, () => createResolvedPromise<number>(outer));
+            } finally {
+                delete arrayProto.add;
+                delete arrayProto.has;
+            }
+
+            await _expectTypeErrorRejection(cycle, "a thenable that resolves with itself");
+            assert.equal(thenCalls, 1, "Expected the thenable to be followed once");
+            assert.equal(await followed, 42, "Expected the nested thenables to be followed");
+        });
+
+        it("follows a thenable that is used by more than one promise, or resolves with another thenable", async () => {
+            let inner: any = {
+                then: function (onFulfilled: any) {
+                    onFulfilled(42);
+                }
+            };
+            let outer: any = {
+                then: function (onFulfilled: any) {
+                    onFulfilled(inner);
+                }
+            };
+
+            assert.equal(await createResolvedPromise<number>(outer), 42);
+            assert.equal(await createResolvedPromise<number>(outer), 42);
+            assert.equal(await createResolvedPromise<number>(inner), 42);
+        });
+
+        it("fulfills with a thenable that resolves with itself once it is no longer a thenable", async () => {
+            // The cycle is only checked once "then" is read again, as the native Promise fulfills with a value whose
+            // "then" isn't a function
+            let value: any = {
+                then: function (onFulfilled: any) {
+                    delete value.then;
+                    onFulfilled(value);
+                }
+            };
+
+            assert.ok(await createResolvedPromise(value) === value, "Expected the promise to be fulfilled with the object");
+        });
+
+        it("fulfills with a thenable that resolves with itself later once it is no longer a thenable", async () => {
+            let value: any = {
+                then: function (onFulfilled: any) {
+                    value.then = undefined;
+                    scheduleTimeout(() => {
+                        onFulfilled(value);
+                    }, 0);
+                }
+            };
+
+            assert.ok(await createResolvedPromise(value) === value, "Expected the promise to be fulfilled with the object");
+        });
+    });
+
+    describe("createResolvedPromise with a promise or thenable", () => {
+        it("reports an unhandled rejection when a thenable it follows rejects without a rejection handler", async () => {
+            let thenable: any = {
+                then: function (_onFulfilled: any, onRejected: any) {
+                    onRejected(new Error("Simulated followed thenable rejection"));
+                }
+            };
+
+            createResolvedPromise(thenable);
+
+            // Wait for the unhandled rejection to be reported
+            for (let attempt = 0; attempt < 20 && !_hasUnhandledReason("Simulated followed thenable rejection"); attempt++) {
+                await new Promise<void>((resolve) => {
+                    scheduleTimeout(() => resolve(), 50);
+                });
+            }
+
+            assert.ok(_hasUnhandledReason("Simulated followed thenable rejection"), "Expected an unhandled rejection with the thenable's error to be reported - " + dumpObj(_unhandledEvents));
+        });
+
+        it("returns the same instance when passed a promise", async () => {
+            let promise = createNewPromise<number>((resolve) => {
+                resolve(42);
+            });
+
+            let resolved = createResolvedPromise(promise);
+            assert.ok(resolved === promise, "Expected the promise to be returned unchanged");
+            assert.equal(await resolved, 42);
+        });
+
+        it("returns a new promise that follows a thenable which only has a then() function", async () => {
+            let thenCalls = 0;
+            let thenable: PromiseLike<number> = {
+                then: function (onFulfilled: any) {
+                    thenCalls++;
+                    onFulfilled(42);
+                    return this;
+                }
+            };
+
+            let resolved: IPromise<number> = createResolvedPromise(thenable);
+
+            // A native promise (Promise.resolve(), and the native and default helpers) calls then() in a microtask,
+            // the others (including the "no-native" helpers, which use the async implementation) within the call
+            let thenInCall = !(resolved instanceof Promise);
+            assert.equal(thenCalls, thenInCall ? 1 : 0, "Expected the then() function to be called " + (thenInCall ? "within the call" : "later"));
+            if (!thenInCall) {
+                // The job that calls then() was queued when the promise was resolved, so it runs before these
+                // microtasks, where a timer would not have run yet
+                await Promise.resolve();
+                await Promise.resolve();
+                assert.equal(thenCalls, 1, "Expected the then() function to be called in a microtask");
+            }
+            assert.ok(resolved !== (thenable as any), "Expected a new promise instance");
+            assert.ok(isPromiseLike(resolved), "Expected the result to be a promise");
+            assert.equal(typeof resolved.catch, "function", "Expected the result to have a catch() function");
+            assert.equal(typeof resolved.finally, "function", "Expected the result to have a finally() function");
+
+            let finallyCalled = false;
+            let value = await resolved.finally(() => {
+                finallyCalled = true;
+            });
+
+            assert.equal(value, 42, "Expected the value of the thenable");
+            assert.ok(finallyCalled, "Expected the finally() callback to have been called");
+            assert.equal(thenCalls, 1, "Expected the then() function of the thenable to be called once");
+        });
+
+        it("returns a new promise that rejects when a thenable which only has a then() function rejects", async () => {
+            let thenable: PromiseLike<number> = {
+                then: function (_onFulfilled: any, onRejected: any) {
+                    onRejected(new Error("thenable rejected"));
+                    return this;
+                }
+            };
+
+            let resolved = createResolvedPromise(thenable);
+            assert.ok(resolved !== (thenable as any), "Expected a new promise instance");
+
+            let result = await resolved.catch((e) => "caught: " + e.message);
+            assert.equal(result, "caught: thenable rejected");
+        });
+
+        it("returns a new promise that follows a thenable which has then() and catch() but no finally()", async () => {
+            let thenable = {
+                then: function (onFulfilled: any) {
+                    onFulfilled("value");
+                    return this;
+                },
+                catch: function () {
+                    return this;
+                }
+            };
+
+            let resolved = createResolvedPromise<string>(thenable);
+            assert.ok(resolved !== (thenable as any), "Expected a new promise instance");
+            assert.equal(typeof resolved.finally, "function", "Expected the result to have a finally() function");
+            assert.equal(await resolved, "value");
+        });
+
+        it("returns a new promise that follows a thenable which has then() and finally() but no catch()", async () => {
+            let thenable = {
+                then: function (onFulfilled: any) {
+                    onFulfilled("value");
+                    return this;
+                },
+                finally: function () {
+                    return this;
+                }
+            };
+
+            let resolved = createResolvedPromise<string>(thenable as any);
+            assert.ok(resolved !== (thenable as any), "Expected a new promise instance");
+            assert.equal(typeof resolved.catch, "function", "Expected the result to have a catch() function");
+            assert.equal(await resolved, "value");
+        });
+
+        it("returns a new promise fulfilled with a primitive value whose prototype has then(), catch() and finally()", async () => {
+            let proto = String.prototype as any;
+            let names = [ "then", "catch", "finally" ];
+            let descs = names.map((name) => Object.getOwnPropertyDescriptor(proto, name));
+            let resolved: IPromise<string>;
+
+            // As with Promise.resolve(), only an object or a function can be a promise or a thenable. The prototype is
+            // restored before any other code can run
+            names.forEach((name) => {
+                Object.defineProperty(proto, name, { value: function () {
+                    return this;
+                }, configurable: true, writable: true });
+            });
+            try {
+                resolved = createResolvedPromise("abc");
+            } finally {
+                names.forEach((name, idx) => {
+                    if (descs[idx]) {
+                        Object.defineProperty(proto, name, descs[idx]);
+                    } else {
+                        delete proto[name];
+                    }
+                });
+            }
+
+            assert.ok(resolved !== ("abc" as any), "Expected a new promise instance");
+            assert.equal(typeof resolved.then, "function", "Expected the result to be a promise");
+            assert.equal(await resolved, "abc");
+        });
+
+        it("returns a new promise that follows a thenable whose finally is not a function", async () => {
+            let thenable = {
+                then: function (onFulfilled: any) {
+                    onFulfilled("value");
+                    return this;
+                },
+                catch: function () {
+                    return this;
+                },
+                finally: "not a function"
+            };
+
+            let resolved = createResolvedPromise<string>(thenable as any);
+            assert.ok(resolved !== (thenable as any), "Expected a new promise instance");
+            assert.equal(typeof resolved.finally, "function", "Expected the result to have a finally() function");
+            assert.equal(await resolved, "value");
+        });
+
+        it("returns a new promise that follows a thenable whose catch or finally property throws when read", async () => {
+            let throwsOnCatch: any = {
+                then: function (onFulfilled: any) {
+                    onFulfilled("catch");
+                    return this;
+                }
+            };
+            Object.defineProperty(throwsOnCatch, "catch", {
+                get: function () {
+                    throw new Error("catch getter");
+                }
+            });
+
+            let throwsOnFinally: any = {
+                then: function (onFulfilled: any) {
+                    onFulfilled("finally");
+                    return this;
+                },
+                catch: function () {
+                    return this;
+                }
+            };
+            Object.defineProperty(throwsOnFinally, "finally", {
+                get: function () {
+                    throw new Error("finally getter");
+                }
+            });
+
+            for (const thenable of [ throwsOnCatch, throwsOnFinally ]) {
+                let resolved = createResolvedPromise<string>(thenable);
+                assert.ok(resolved !== thenable, "Expected a new promise instance");
+                assert.equal(typeof resolved.finally, "function", "Expected the result to have a finally() function");
+                assert.equal(await resolved, thenable === throwsOnCatch ? "catch" : "finally");
+            }
+        });
+
+        it("returns a promise that rejects, instead of throwing, when the then property of the value throws when read", async () => {
+            let value: any = {};
+            Object.defineProperty(value, "then", {
+                get: function () {
+                    throw new Error("then getter");
+                }
+            });
+
+            let resolved = createResolvedPromise<string>(value);
+            assert.ok(resolved !== value, "Expected a new promise instance");
+
+            let result = await resolved.then(() => "fulfilled", (e) => "rejected: " + e.message);
+            assert.equal(result, "rejected: then getter");
+        });
+
+        it("returns a new promise that follows a thenable without finally() when the global Promise is not a function", async () => {
+            let thenable = {
+                then: function (onFulfilled: any) {
+                    onFulfilled("value");
+                    return this;
+                },
+                catch: function () {
+                    return this;
+                }
+            };
+
+            // Create a promise first, so an implementation that caches the native Promise class has already done so
+            await createResolvedPromise(1);
+
+            let globalObj = getGlobal() as any;
+            let promiseDesc = Object.getOwnPropertyDescriptor(globalObj, "Promise");
+            let resolved: IPromise<string>;
+            let syncPromise = createSyncPromise<number>((resolve) => resolve(1));
+            let sameSync: IPromise<number>;
+
+            // The global is restored before any other code can run
+            Object.defineProperty(globalObj, "Promise", { value: {}, configurable: true, writable: true });
+            try {
+                resolved = createResolvedPromise<string>(thenable);
+                sameSync = createResolvedPromise(syncPromise);
+            } finally {
+                if (promiseDesc) {
+                    Object.defineProperty(globalObj, "Promise", promiseDesc);
+                } else {
+                    delete globalObj["Promise"];
+                }
+            }
+
+            assert.ok(resolved !== (thenable as any), "Expected a new promise instance");
+            assert.equal(await resolved, "value");
+
+            // Checking for a native promise doesn't throw (it would without the check that the global Promise is a
+            // function), so a promise of another implementation is still returned unchanged, except by
+            // Promise.resolve(), which only returns its own promises unchanged
+            if (testKey !== "system") {
+                assert.ok(sameSync === syncPromise, "Expected the synchronous promise to be returned unchanged");
+            }
+            assert.equal(await sameSync, 1);
+        });
+
+        it("returns a native promise whose catch() or finally() is shadowed unchanged", async () => {
+            let noCatch = Promise.resolve(1);
+            (noCatch as any)["catch"] = undefined;
+            let throwingCatch = Promise.resolve(2);
+            Object.defineProperty(throwingCatch, "catch", {
+                get: function () {
+                    throw new Error("catch getter");
+                }
+            });
+            let noFinally = Promise.resolve(3);
+            (noFinally as any)["finally"] = undefined;
+
+            assert.ok(createResolvedPromise(noCatch) === (noCatch as any), "Expected the promise without catch() to be returned unchanged");
+            assert.ok(createResolvedPromise(throwingCatch) === (throwingCatch as any), "Expected the promise with a throwing catch getter to be returned unchanged");
+            assert.ok(createResolvedPromise(noFinally) === (noFinally as any), "Expected the promise without finally() to be returned unchanged");
+            assert.equal(await noCatch, 1);
+            assert.equal(await throwingCatch, 2);
+            assert.equal(await noFinally, 3);
+        });
+
+        it("returns a function with then(), catch() and finally() functions unchanged", async () => {
+            let promise = createSyncPromise<number>((resolve) => resolve(42));
+            let promiseFn: any = function () {
+                return 0;
+            };
+            promiseFn.then = function (onFulfilled: any, onRejected: any) {
+                return promise.then(onFulfilled, onRejected);
+            };
+            promiseFn["catch"] = function (onRejected: any) {
+                return promise["catch"](onRejected);
+            };
+            promiseFn["finally"] = function (onFinally: any) {
+                return promise["finally"](onFinally);
+            };
+
+            let resolved = createResolvedPromise<number>(promiseFn);
+            if (testKey !== "system") {
+                // Promise.resolve() only returns its own promises unchanged
+                assert.ok(resolved === promiseFn, "Expected the function to be returned unchanged");
+            }
+            assert.equal(await resolved, 42);
+        });
+
+        it("reads each property once to check for a promise, and then again to follow a thenable", async () => {
+            let promise = createSyncPromise<number>((resolve) => resolve(42));
+            let reads = { then: 0, "catch": 0, "finally": 0 };
+            function _counted(name: "then" | "catch" | "finally", value: any) {
+                return {
+                    get: function () {
+                        reads[name]++;
+                        return value;
+                    }
+                };
+            }
+
+            let full: any = {};
+            Object.defineProperty(full, "then", _counted("then", function (onFulfilled: any, onRejected: any) {
+                return promise.then(onFulfilled, onRejected);
+            }));
+            Object.defineProperty(full, "catch", _counted("catch", function (onRejected: any) {
+                return promise["catch"](onRejected);
+            }));
+            Object.defineProperty(full, "finally", _counted("finally", function (onFinally: any) {
+                return promise["finally"](onFinally);
+            }));
+
+            let resolvedFull = createResolvedPromise<number>(full);
+            if (testKey !== "system") {
+                assert.ok(resolvedFull === full, "Expected the object with then(), catch() and finally() to be returned unchanged");
+                assert.deepEqual(reads, { then: 1, "catch": 1, "finally": 1 }, "Expected each property to be read once");
+            }
+
+            let thenReads = 0;
+            let thenOnly: any = {};
+            Object.defineProperty(thenOnly, "then", {
+                get: function () {
+                    thenReads++;
+                    return function (onFulfilled: any) {
+                        onFulfilled("value");
+                    };
+                }
+            });
+
+            assert.equal(await createResolvedPromise<string>(thenOnly), "value");
+            // The check reads "then" once, and following the thenable reads it again (Promise.resolve() only follows it)
+            assert.equal(thenReads, testKey === "system" ? 1 : 2, "Expected the then property to be read " + (testKey === "system" ? "once" : "twice"));
+        });
+
+        it("returns a promise from another implementation unchanged", async () => {
+            let promises: { [key: string]: IPromise<number> } = {
+                "native": new Promise<number>((resolve) => resolve(1)) as IPromise<number>,
+                "async": createAsyncPromise<number>((resolve) => resolve(2)),
+                "idle": createIdlePromise<number>((resolve) => resolve(3), 1),
+                "sync": createSyncPromise<number>((resolve) => resolve(4)),
+                "polyfill": new PolyPromise<number>((resolve) => resolve(5))
+            };
+
+            let expected = 1;
+            for (const key of [ "native", "async", "idle", "sync", "polyfill" ]) {
+                let promise = promises[key];
+                let resolved = createResolvedPromise(promise);
+
+                // The native Promise.resolve() only returns a native promise unchanged
+                if (testKey !== "system" || key === "native") {
+                    assert.ok(resolved === promise, "Expected the " + key + " promise to be returned unchanged");
+                }
+
+                assert.equal(await resolved, expected, "Expected the value of the " + key + " promise");
+                expected++;
+            }
+        });
+
+        it("returns a native promise unchanged when the runtime has no Promise.prototype.finally", async () => {
+            let promise = new Promise<number>((resolve) => resolve(42));
+            let proto = Promise.prototype as any;
+            let finallyDesc = Object.getOwnPropertyDescriptor(proto, "finally");
+            let resolved: IPromise<number>;
+
+            // Simulate a runtime before ES2018, the prototype is restored before any other code can run (on a
+            // runtime that really is before ES2018 there is no finally() to remove or restore)
+            delete proto["finally"];
+            try {
+                assert.equal(typeof (promise as any)["finally"], "undefined", "Expected the native promise to have no finally()");
+                resolved = createResolvedPromise(promise);
+            } finally {
+                if (finallyDesc) {
+                    Object.defineProperty(proto, "finally", finallyDesc);
+                }
+            }
+
+            assert.ok(resolved === (promise as any), "Expected the native promise to be returned unchanged");
+            assert.equal(await resolved, 42);
+        });
+    });
+
     /**
      * Identifies whether the DEBUG only code (`//#ifdef DEBUG`) is active, which is the case when the tests
      * are run directly against the source (i.e. via the IDE) without first running the "test" preprocessing
@@ -3052,6 +3986,583 @@ function batchTests(testKey: string, definition: TestDefinition) {
         it("createAllSettledPromise rejects with a TypeError", () => _checkRejectsNotIterable(createAllSettledPromise));
         it("createRacePromise rejects with a TypeError", () => _checkRejectsNotIterable(createRacePromise));
         it("createAnyPromise rejects with a TypeError", () => _checkRejectsNotIterable(createAnyPromise));
+    });
+
+    describe("items that don't follow Promises/A+, or an input that throws", function () {
+        // Each test awaits several helpers in turn, which the idle implementations can defer
+        this.timeout(10000);
+
+        // The native helpers resolve each item with Promise.resolve(), so only the first call of a thenable's
+        // callbacks is used, an error from its then rejects that item, and a thenable it resolves with is followed
+
+        function _createSlow(value: any) {
+            return createNewPromise((resolve) => {
+                scheduleTimeout(() => {
+                    resolve(value);
+                }, 10);
+            });
+        }
+
+        function _createThenable(then: (onFulfilled: (value: any) => void, onRejected: (reason: any) => void) => void): any {
+            return {
+                then: then
+            };
+        }
+
+        async function _getRejection(promise: PromiseLike<any>, name: string) {
+            try {
+                await promise;
+            } catch (e) {
+                return e;
+            }
+
+            assert.fail("Expected the promise for " + name + " to be rejected");
+        }
+
+        let error = new Error("Simulated then error");
+
+        function _thenThrows() {
+            return _createThenable(() => {
+                throw error;
+            });
+        }
+
+        // An object with then(), catch() and finally() functions, which the resolved helpers return unchanged
+        function _createPromiseLike(then: (onFulfilled: (value: any) => void, onRejected: (reason: any) => void) => void): any {
+            return {
+                then: then,
+                "catch": function () {
+                    return this;
+                },
+                "finally": function () {
+                    return this;
+                }
+            };
+        }
+
+        function _thenGetterThrows() {
+            let value = {};
+            Object.defineProperty(value, "then", {
+                get: () => {
+                    throw error;
+                }
+            });
+
+            return value;
+        }
+
+        it("use the first call of a thenable's callbacks", async () => {
+            let resolveTwice = () => _createThenable((onFulfilled) => {
+                onFulfilled(1);
+                onFulfilled(2);
+            });
+            let rejectTwice = () => _createThenable((onFulfilled, onRejected) => {
+                onRejected("a");
+                onRejected("b");
+            });
+            let resolveThenReject = () => _createThenable((onFulfilled, onRejected) => {
+                onFulfilled(1);
+                onRejected("a");
+            });
+
+            assert.deepEqual(await createAllPromise([ resolveTwice(), _createSlow("slow") ]), [ 1, "slow" ]);
+            assert.deepEqual(await createAllPromise([ resolveThenReject(), 2 ]), [ 1, 2 ]);
+            assert.deepEqual(await createAllSettledPromise([ resolveTwice(), rejectTwice(), _createSlow("slow") ]), [
+                { status: "fulfilled", value: 1 },
+                { status: "rejected", reason: "a" },
+                { status: "fulfilled", value: "slow" }
+            ]);
+            assert.equal(await createAnyPromise([ rejectTwice(), _createSlow("slow") ]), "slow");
+            assert.equal(await createRacePromise([ resolveThenReject() ]), 1);
+
+            let promiseLikeResolveTwice = () => _createPromiseLike((onFulfilled) => {
+                onFulfilled(1);
+                onFulfilled(2);
+            });
+            let promiseLikeRejectTwice = () => _createPromiseLike((onFulfilled, onRejected) => {
+                onRejected("a");
+                onRejected("b");
+            });
+
+            assert.deepEqual(await createAllPromise([ promiseLikeResolveTwice(), _createSlow("slow") ]), [ 1, "slow" ]);
+            assert.deepEqual(await createAllSettledPromise([ promiseLikeRejectTwice(), _createSlow("slow") ]), [
+                { status: "rejected", reason: "a" },
+                { status: "fulfilled", value: "slow" }
+            ]);
+            assert.equal(await createAnyPromise([ promiseLikeRejectTwice(), _createSlow("slow") ]), "slow");
+        });
+
+        it("reject an item whose then throws, or whose then property throws when read", async () => {
+            let throwsAfterResolving = _createThenable((onFulfilled) => {
+                onFulfilled(1);
+                throw error;
+            });
+
+            assert.deepEqual(await createAllSettledPromise([ _thenThrows(), _thenGetterThrows(), throwsAfterResolving, 2 ]), [
+                { status: "rejected", reason: error },
+                { status: "rejected", reason: error },
+                { status: "fulfilled", value: 1 },
+                { status: "fulfilled", value: 2 }
+            ]);
+
+            let rejection = await _getRejection(createAnyPromise([ _thenThrows(), _thenGetterThrows() ]), "any");
+            assert.ok(rejection instanceof Error, "Expected an AggregateError - " + dumpObj(rejection));
+            assert.equal(rejection.name, "AggregateError");
+            assert.equal(rejection.errors.length, 2);
+            assert.ok(rejection.errors[0] === error && rejection.errors[1] === error, "Expected the errors of the items");
+            assert.equal(await createAnyPromise([ _thenThrows(), _createSlow(1) ]), 1);
+
+            assert.ok(await _getRejection(createAllPromise([ _thenThrows(), _createSlow(1) ]), "all") === error, "Expected the error of the item");
+            assert.ok(await _getRejection(createAllPromise([ _thenGetterThrows() ]), "all") === error, "Expected the error of the item");
+            assert.ok(await _getRejection(createRacePromise([ _thenThrows() ]), "race") === error, "Expected the error of the item");
+
+            let promiseLikeThrows = _createPromiseLike(() => {
+                throw error;
+            });
+            let promiseLikeThrowsAfterResolving = _createPromiseLike((onFulfilled) => {
+                onFulfilled(3);
+                throw error;
+            });
+
+            assert.deepEqual(await createAllSettledPromise([ promiseLikeThrows, promiseLikeThrowsAfterResolving ]), [
+                { status: "rejected", reason: error },
+                { status: "fulfilled", value: 3 }
+            ]);
+        });
+
+        it("follow a thenable that an item's thenable resolves with", async () => {
+            let nested = () => _createThenable((onFulfilled) => {
+                onFulfilled(_createThenable((onInnerFulfilled) => {
+                    onInnerFulfilled(5);
+                }));
+            });
+
+            assert.deepEqual(await createAllPromise([ nested(), 1 ]), [ 5, 1 ]);
+            assert.deepEqual(await createAllSettledPromise([ nested() ]), [ { status: "fulfilled", value: 5 } ]);
+            assert.equal(await createRacePromise([ nested() ]), 5);
+            assert.equal(await createAnyPromise([ nested() ]), 5);
+        });
+
+        it("wait for a pending promise that an item's thenable resolves with, ignoring its later calls and errors", async () => {
+            let pending = (value: any, isThrown: boolean) => _createThenable((onFulfilled, onRejected) => {
+                onFulfilled(_createSlow(value));
+                if (isThrown) {
+                    throw error;
+                }
+
+                onFulfilled("second");
+                onRejected("third");
+            });
+
+            assert.deepEqual(await createAllPromise([ pending(1, false), pending(2, true) ]), [ 1, 2 ]);
+            assert.deepEqual(await createAllSettledPromise([ pending(1, false), pending(2, true) ]), [
+                { status: "fulfilled", value: 1 },
+                { status: "fulfilled", value: 2 }
+            ]);
+
+            for (let isThrown of [ false, true ]) {
+                assert.equal(await createRacePromise([ pending(1, isThrown) ]), 1, "Expected the value of the pending promise for race");
+                assert.equal(await createAnyPromise([ pending(1, isThrown) ]), 1, "Expected the value of the pending promise for any");
+            }
+        });
+
+        it("reject an item whose thenable later resolves with a value whose then throws, or whose then property throws when read", async () => {
+            // An error thrown to the thenable, which calls the callback from a timer, would be an uncaught exception
+            let later = (createValue: () => any) => _createThenable((onFulfilled) => {
+                scheduleTimeout(() => {
+                    onFulfilled(createValue());
+                }, 5);
+            });
+            let getterThrowsUndefined = () => Object.defineProperty({}, "then", {
+                get: () => {
+                    throw undefined;
+                }
+            });
+            let nativeThenThrows = () => {
+                let nativePromise = (getGlobal() as any)["Promise"].resolve(1);
+                nativePromise.then = () => {
+                    throw error;
+                };
+
+                return nativePromise;
+            };
+
+            assert.deepEqual(await createAllSettledPromise([ later(_thenThrows), later(_thenGetterThrows), later(getterThrowsUndefined), later(nativeThenThrows), 2 ]), [
+                { status: "rejected", reason: error },
+                { status: "rejected", reason: error },
+                { status: "rejected", reason: undefined },
+                { status: "rejected", reason: error },
+                { status: "fulfilled", value: 2 }
+            ]);
+
+            for (let createValue of [ _thenThrows, _thenGetterThrows, nativeThenThrows ]) {
+                assert.ok(await _getRejection(createAllPromise([ later(createValue), 1 ]), "all") === error, "Expected the error of the value for all");
+                assert.ok(await _getRejection(createRacePromise([ later(createValue) ]), "race") === error, "Expected the error of the value for race");
+                assert.equal(await createAnyPromise([ later(createValue), _createSlow(1) ]), 1, "Expected the value of the other item for any");
+            }
+        });
+
+        it("follow a thenable that an object with then, catch and finally functions resolves with", async () => {
+            let resolvesWith = (then: (onFulfilled: (value: any) => void, onRejected: (reason: any) => void) => void) => _createPromiseLike((onFulfilled) => {
+                onFulfilled(_createThenable(then));
+            });
+            let fulfilled = () => resolvesWith((onFulfilled) => {
+                onFulfilled(5);
+            });
+            let rejected = () => resolvesWith((onFulfilled, onRejected) => {
+                onRejected(error);
+            });
+
+            assert.deepEqual(await createAllPromise([ fulfilled(), 1 ]), [ 5, 1 ]);
+            assert.ok(await _getRejection(createAllPromise([ rejected(), 1 ]), "all") === error, "Expected the reason of the thenable");
+            assert.deepEqual(await createAllSettledPromise([ fulfilled(), rejected() ]), [
+                { status: "fulfilled", value: 5 },
+                { status: "rejected", reason: error }
+            ]);
+            assert.equal(await createRacePromise([ fulfilled() ]), 5);
+            assert.equal(await createAnyPromise([ rejected(), _createSlow("slow") ]), "slow");
+        });
+
+        it("read the then property of an item, and of a thenable that it resolves with, once", async () => {
+            let helpers: { [name: string]: (input: any) => PromiseLike<any> } = {
+                all: createAllPromise,
+                allSettled: createAllSettledPromise,
+                race: createRacePromise,
+                any: createAnyPromise
+            };
+
+            for (let name in helpers) {
+                let reads: string[] = [];
+                let createItem = (id: string, value: any) => Object.defineProperty({}, "then", {
+                    get: () => {
+                        reads.push(id);
+                        return function (onFulfilled: (value: any) => void) {
+                            onFulfilled(value);
+                        };
+                    }
+                });
+
+                await helpers[name]([ createItem("item", createItem("value", 1)) ]);
+                assert.deepEqual(reads, [ "item", "value" ], "Expected each then property to be read once for " + name);
+            }
+        });
+
+        it("not read the then property of the value of a native promise, as the native helpers don't", async () => {
+            let NativePromise: any = (getGlobal() as any)["Promise"];
+            let helpers: { [name: string]: (input: any) => PromiseLike<any> } = {
+                all: createAllPromise,
+                allSettled: createAllSettledPromise,
+                race: createRacePromise,
+                any: createAnyPromise
+            };
+
+            for (let name in helpers) {
+                // The race and any helpers, as the native ones, resolve their promise with the value, which reads its then
+                // property once to check for a thenable. The native helpers resolve a new promise with the value of the
+                // promise from the runtime's function, when it has one, which reads it once more
+                let expected = (name === "race" || name === "any") ? (testKey === "native" && NativePromise[name] ? 2 : 1) : 0;
+
+                let reads = 0;
+                let value = Object.defineProperty({}, "then", {
+                    get: () => {
+                        reads++;
+                    }
+                });
+                let nativePromise = NativePromise.resolve(value);
+
+                // Creating the native promise reads it once. The reads are counted in then(), as awaiting a promise that
+                // isn't a native promise reads the then property of its value again
+                reads = 0;
+                let count = await helpers[name]([ nativePromise ]).then(() => reads);
+                assert.equal(count, expected, "Expected the then property of the value to be read " + expected + " times for " + name);
+            }
+        });
+
+        it("call the then of an item, and of a thenable that it resolves with, with a shadowed call and apply property", async () => {
+            let createItem = (value: any) => {
+                let item = _createThenable(function (this: any, onFulfilled) {
+                    onFulfilled(this === item ? value : "not called with the thenable as this");
+                });
+                item.then.call = item.then.apply = null;
+
+                return item;
+            };
+
+            assert.deepEqual(await createAllPromise([ createItem(1), createItem(createItem(2)) ]), [ 1, 2 ]);
+        });
+
+        it("keep the value of a native promise that became a thenable after it was fulfilled", async () => {
+            // The native helpers only call the then() of the native promise, a value is fulfilled with a then() here
+            // only because it was added later
+            let createItem = () => {
+                let value: any = { name: "value" };
+                let nativePromise = (getGlobal() as any)["Promise"].resolve(value);
+                value.then = (onFulfilled: any) => {
+                    onFulfilled("followed");
+                };
+
+                return { value: value, promise: nativePromise };
+            };
+
+            let item = createItem();
+            assert.ok((await createAllPromise([ item.promise ]))[0] === item.value, "Expected the value for all");
+
+            item = createItem();
+            let settled: any = await createAllSettledPromise([ item.promise ]);
+            assert.equal(settled[0].status, "fulfilled");
+            assert.ok(settled[0].value === item.value, "Expected the value for allSettled");
+        });
+
+        it("reject an item with a TypeError when its thenable resolves with itself", async function () {
+            if (testKey === "system" || testKey === "native") {
+                // The native helpers follow it again in a new microtask each time, which blocks the event loop
+                this.skip();
+            }
+
+            for (let create of [ _createThenable, _createPromiseLike ]) {
+                let createItem = () => {
+                    let item: any = create((onFulfilled) => {
+                        onFulfilled(item);
+                    });
+
+                    return item;
+                };
+
+                await _expectTypeErrorRejection(createAllPromise([ createItem() ]), "all");
+                await _expectTypeErrorRejection(createRacePromise([ createItem() ]), "race");
+                let settled: any = await createAllSettledPromise([ createItem(), 2 ]);
+                assert.equal(settled[0].status, "rejected");
+                assert.ok(settled[0].reason instanceof TypeError, "Expected a TypeError - " + dumpObj(settled[0].reason));
+                assert.deepEqual(settled[1], { status: "fulfilled", value: 2 });
+                assert.equal(await createAnyPromise([ createItem(), 2 ]), 2);
+            }
+        });
+
+        it("use the result of a thenable that settles at once in the order of the items", async () => {
+            // The then() of a thenable is called as it is read, where the native helpers call it in a later microtask
+            // and so use the value of the item after it first
+            let isNativeHelper = testKey === "system" || testKey === "native";
+            let createItem = () => _createThenable((onFulfilled) => {
+                onFulfilled(1);
+            });
+
+            assert.equal(await createRacePromise([ createItem(), 2 ]), isNativeHelper ? 2 : 1);
+            assert.equal(await createAnyPromise([ createItem(), 2 ]), isNativeHelper ? 2 : 1);
+            assert.equal(await createRacePromise([ 2, createItem() ]), 2);
+            assert.equal(await createAnyPromise([ 2, createItem() ]), 2);
+        });
+
+        it("follow a function with a then function, and a thenable whose catch property throws when read", async () => {
+            let thenableFn: any = function () {
+                // Only its then function is called
+            };
+            thenableFn.then = function (onFulfilled: any) {
+                onFulfilled(9);
+            };
+
+            // Only the then property of an item is read, as with Promise.resolve()
+            let catchGetterThrows = _createThenable((onFulfilled) => {
+                onFulfilled(1);
+            });
+            Object.defineProperty(catchGetterThrows, "catch", {
+                get: () => {
+                    throw error;
+                }
+            });
+
+            assert.deepEqual(await createAllPromise([ thenableFn ]), [ 9 ]);
+            assert.deepEqual(await createAllPromise([ catchGetterThrows ]), [ 1 ]);
+        });
+
+        it("settle the race and any helpers with the first item that is a value", async () => {
+            let value = { name: "value" };
+
+            assert.ok(await createRacePromise([ value, 2 ]) === value, "Expected the race helper to use the first item");
+            assert.ok(await createAnyPromise([ value, 2 ]) === value, "Expected the any helper to use the first item");
+        });
+
+        it("keep the race helper pending for an empty input, as Promise.race does", async () => {
+            let settled = "";
+            let race: any = createRacePromise([]);
+            race.then(() => {
+                settled = "fulfilled";
+            }, () => {
+                settled = "rejected";
+            });
+
+            if (race.state !== undefined) {
+                assert.equal(race.state, "pending");
+            }
+
+            await _createSlow(0);
+            assert.equal(settled, "", "Expected the promise not to settle");
+        });
+
+        it("reject the helper when the then of a native promise throws, as the native helpers do", async () => {
+            // The native helpers call the then() of a native promise directly, where any other thenable is followed
+            // by a new promise, so an error from it rejects the helper's promise instead of only that item
+            let NativePromise: any = (getGlobal() as any)["Promise"];
+            let helpers: { [name: string]: (input: any) => PromiseLike<any> } = {
+                all: createAllPromise,
+                allSettled: createAllSettledPromise,
+                race: createRacePromise,
+                any: createAnyPromise
+            };
+
+            for (let name in helpers) {
+                // Also after an item that settles at once, as the native helpers use its result in a later microtask
+                let inputs: { [desc: string]: (nativePromise: any) => any[] } = {
+                    first: (nativePromise) => [ nativePromise, 2 ],
+                    "after a value": (nativePromise) => [ 2, nativePromise ],
+                    "after a rejected promise": (nativePromise) => [ createRejectedPromise(new Error("The earlier item")), nativePromise ]
+                };
+
+                for (let desc in inputs) {
+                    let nativePromise = NativePromise.resolve(1);
+                    nativePromise.then = function () {
+                        throw error;
+                    };
+
+                    let rejection = await _getRejection(helpers[name](inputs[desc](nativePromise)), name + " " + desc);
+                    assert.ok(rejection === error, "Expected the error of the then function for " + name + " " + desc + " - " + dumpObj(rejection));
+                }
+            }
+        });
+
+        it("stop reading and close the input when the then of a native promise throws, as the native helpers do", async () => {
+            let NativePromise: any = (getGlobal() as any)["Promise"];
+            let helpers: { [name: string]: (input: any) => PromiseLike<any> } = {
+                all: createAllPromise,
+                allSettled: createAllSettledPromise,
+                race: createRacePromise,
+                any: createAnyPromise
+            };
+
+            for (let name in helpers) {
+                let nativePromise = NativePromise.resolve(1);
+                nativePromise.then = function () {
+                    throw error;
+                };
+
+                let reads = 0;
+                let closed = 0;
+                let input = createIterable<any>({
+                    n: function () {
+                        reads++;
+                        this.v = reads === 1 ? nativePromise : 2;
+                        return reads > 3;
+                    },
+                    r: (value) => {
+                        closed++;
+                        return value;
+                    }
+                });
+
+                let rejection = await _getRejection(helpers[name](input), name);
+                assert.ok(rejection === error, "Expected the error of the then function for " + name + " - " + dumpObj(rejection));
+                assert.equal(reads, 1, "Expected no item to be read after the native promise for " + name);
+                assert.equal(closed, 1, "Expected the input to be closed for " + name);
+            }
+        });
+
+        it("fulfill a primitive item whose prototype has a then function", async () => {
+            let numberProto: any = Number.prototype;
+            let thenCalls = 0;
+            let all: PromiseLike<any>;
+            let allSettled: PromiseLike<any>;
+            let race: PromiseLike<any>;
+            let any: PromiseLike<any>;
+
+            Object.defineProperty(numberProto, "then", {
+                value: function () {
+                    thenCalls++;
+                },
+                configurable: true,
+                writable: true
+            });
+            try {
+                all = createAllPromise([ 1, 2 ]);
+                allSettled = createAllSettledPromise([ 1 ]);
+                race = createRacePromise([ 3 ]);
+                any = createAnyPromise([ 4 ]);
+            } finally {
+                delete numberProto.then;
+            }
+
+            assert.deepEqual(await all, [ 1, 2 ]);
+            assert.deepEqual(await allSettled, [ { status: "fulfilled", value: 1 } ]);
+            assert.equal(await race, 3);
+            assert.equal(await any, 4);
+            assert.equal(thenCalls, 0, "Expected the then function of the prototype not to be called");
+        });
+
+        it("reject with the error of an input that throws after an item that settles", async () => {
+            function _createThrowingIterable(first: any) {
+                let idx = 0;
+                return createIterable<any>({
+                    n: function () {
+                        idx++;
+                        if (idx === 1) {
+                            this.v = first;
+                            return false;
+                        }
+
+                        throw new Error("Simulated iteration error");
+                    }
+                });
+            }
+
+            let helpers: { [name: string]: (input: any) => PromiseLike<any> } = {
+                all: createAllPromise,
+                allSettled: createAllSettledPromise,
+                race: createRacePromise,
+                any: createAnyPromise
+            };
+
+            for (let name in helpers) {
+                // A value, and an item that is rejected while it is read (its then property throws)
+                let rejection = await _getRejection(helpers[name](_createThrowingIterable(1)), name);
+                assert.equal(rejection && rejection.message, "Simulated iteration error", "Expected the error of the input for " + name);
+                rejection = await _getRejection(helpers[name](_createThrowingIterable(_thenGetterThrows())), name);
+                assert.equal(rejection && rejection.message, "Simulated iteration error", "Expected the error of the input after a rejected item for " + name);
+            }
+        });
+
+        it("call the then of a native promise as it is read, as the native helpers do", async () => {
+            let NativePromise: any = (getGlobal() as any)["Promise"];
+            let helpers: { [name: string]: (input: any) => PromiseLike<any> } = {
+                all: createAllPromise,
+                allSettled: createAllSettledPromise,
+                race: createRacePromise,
+                any: createAnyPromise
+            };
+
+            for (let name in helpers) {
+                let events: string[] = [];
+                let count = 0;
+                let input = createIterable<any>({
+                    n: function () {
+                        let idx = ++count;
+                        events.push("next " + idx);
+                        if (idx > 2) {
+                            return true;
+                        }
+
+                        let nativePromise = NativePromise.resolve(idx);
+                        let nativeThen = nativePromise.then;
+                        nativePromise.then = function () {
+                            events.push("then " + idx);
+                            return nativeThen.apply(nativePromise, arguments);
+                        };
+                        this.v = nativePromise;
+                        return false;
+                    }
+                });
+
+                await helpers[name](input);
+                assert.deepEqual(events, [ "next 1", "then 1", "next 2", "then 2", "next 3" ], "Expected each then function to be called as its promise is read for " + name);
+            }
+        });
     });
 
     describe("createAnyPromise with Iterator", () => {

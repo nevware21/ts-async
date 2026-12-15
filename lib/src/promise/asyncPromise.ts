@@ -91,8 +91,10 @@ export function createAsyncAllPromise(input: any, timeout?: number): IPromise<an
 }
 
 /**
- * Returns a single asynchronous Promise instance that is already resolved with the given value. If the value passed is
- * a promise then that promise is returned instead of creating a new asynchronous promise instance.
+ * Returns a promise resolved with the given value: if the value is a promise (a native `Promise`, or an object or
+ * function with `then()`, `catch()` and `finally()` functions) it is returned unchanged; if it is any other thenable a new asynchronous
+ * promise instance follows it, adopting its eventual state; otherwise a new asynchronous promise instance is fulfilled
+ * with the value.
  * If a new instance is returned then any chained operations will execute __asynchronously__ using the optional
  * timeout value to schedule when the chained items will be executed.(eg. `then()`; `finally()`).
  *
