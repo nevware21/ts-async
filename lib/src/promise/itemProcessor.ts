@@ -82,10 +82,10 @@ export function setMaxSyncPromiseChainDepth(maxDepth?: number): void {
 /**
  * @internal
  * @ignore
- * When `true`, {@link _isFakeTimersEnabled} is forced to always report `false` regardless of whether a
- * patched `setTimeout.clock` is actually present, see {@link setDisableFakeTimersDetection}.
+ * When `true`, {@link _scheduleCallback} doesn't check for a patched `setTimeout.clock`, see
+ * {@link setDisableFakeTimersDetection}.
  */
-let _disableFakeTimersDetection = false;
+let _disableFakeTimersDetection: boolean;
 
 /**
  * Enables or disables this library's automatic detection of Sinon-style fake timers (a patched
@@ -99,9 +99,9 @@ let _disableFakeTimersDetection = false;
  * risk for consumers who don't rely on it. Passing `false` re-enables detection.
  * @since 0.7.0
  * @group Promise
- * @param disable - When `true` (or any other truthy value), disables fake timer detection so
- * {@link _isFakeTimersEnabled} always returns `false`. When `false` (or any other falsy value),
- * (re-)enables detection. When `undefined`, restores the default (detection enabled).
+ * @param disable - When `true` (or any other truthy value), disables fake timer detection so a patched
+ * `setTimeout.clock` is ignored. When `false` (or any other falsy value), (re-)enables detection.
+ * When `undefined`, restores the default (detection enabled).
  * @example
  * ```ts
  * // Disable fake timer detection -- this library will never treat a patched
@@ -116,18 +116,23 @@ let _disableFakeTimersDetection = false;
  * ```
  */
 export function setDisableFakeTimersDetection(disable?: boolean): void {
-    _disableFakeTimersDetection = disable === undefined ? false : !!disable;
+    _disableFakeTimersDetection = !!disable;
 }
 
-function _isFakeTimersEnabled(): boolean {
-    if (_disableFakeTimersDetection) {
-        return false;
+/**
+ * @internal
+ * @ignore
+ * Schedules the callback to run in a microtask.
+ * To support tests, when Sinon fake timers are active (they expose their clock as `setTimeout.clock`) it uses a 0ms
+ * timeout instead, as ticking the fake clock runs the timeouts but not the microtasks.
+ * @param callback - The function to call
+ */
+function _scheduleCallback(callback: () => void): void {
+    if (!_disableFakeTimersDetection && (setTimeout as any).clock) {
+        scheduleTimeout(callback, 0);
+    } else {
+        scheduleMicrotask(callback);
     }
-
-    // Sinon fake timers patch setTimeout and expose the active clock instance as `setTimeout.clock`.
-    // This check intentionally targets that behavior so async promise callbacks remain testable with fake clocks.
-    let setTimeoutFn = setTimeout as any;
-    return !!(setTimeoutFn && setTimeoutFn.clock);
 }
 
 /**
@@ -142,17 +147,9 @@ function _isFakeTimersEnabled(): boolean {
  */
 function _runPendingItem(fn: PromisePendingFn): void {
     if (_maxSyncChainDepth > 0 && _syncChainDepth >= _maxSyncChainDepth) {
-        let pendingFn = function () {
+        _scheduleCallback(function () {
             _runPendingItem(fn);
-        };
-
-        if (_isFakeTimersEnabled()) {
-            // Under Sinon fake timers, queued microtasks are not advanced by clock ticks in this test suite,
-            // so use setTimeout(0) to keep callback progression deterministic while fake timers are active.
-            scheduleTimeout(pendingFn, 0);
-        } else {
-            scheduleMicrotask(pendingFn);
-        }
+        });
 
         return;
     }
@@ -197,12 +194,8 @@ export function timeoutItemProcessor(timeout?: number): (pending: PromisePending
 
         if (hasTimeout && callbackTimeout > 0) {
             scheduleTimeout(_processPending, callbackTimeout);
-        } else if (_isFakeTimersEnabled()) {
-            // Under Sinon fake timers, queued microtasks are not advanced by clock ticks in this test suite,
-            // so use setTimeout(0) to keep callback progression deterministic while fake timers are active.
-            scheduleTimeout(_processPending, 0);
         } else {
-            scheduleMicrotask(_processPending);
+            _scheduleCallback(_processPending);
         }
     }
 }
