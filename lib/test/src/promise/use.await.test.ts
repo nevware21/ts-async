@@ -449,14 +449,50 @@ describe("Native promise helpers that call the function of the native Promise cl
     });
 
     it("reject their promise with the error of a function that throws", async () => {
-        let error = new Error("Thrown by the function");
+        // Including errors that are falsy values
+        for (let error of [ new Error("Thrown by the function"), undefined, null, 0, "" ]) {
+            let TestPromise: any = function (executor: any) {
+                return new NativePromise(executor);
+            };
+            TestPromise.prototype = NativePromise.prototype;
+            TestPromise.all = TestPromise.allSettled = TestPromise.race = TestPromise.any = () => {
+                throw error;
+            };
+
+            let promises: IPromise<any>[] = _withGlobalPromise(TestPromise, () => [
+                createNativeAllPromise([ 1 ]),
+                createNativeAllSettledPromise([ 1 ]),
+                createNativeRacePromise([ 1 ]),
+                createNativeAnyPromise([ 1 ])
+            ]);
+
+            for (let idx = 0; idx < promises.length; idx++) {
+                let outcome: any = await promises[idx].then(() => "fulfilled", (reason) => ({ reason: reason }));
+                assert.ok(outcome !== "fulfilled" && outcome.reason === error, "Expected the error " + dumpObj(error) + " of the function for promise " + idx + " - " + dumpObj(outcome));
+                assert.equal(promises[idx].state, "rejected", "Expected the state of promise " + idx);
+            }
+        }
+    });
+
+    it("reject their promise when reading the function throws", async () => {
+        let error = new Error("Thrown by the getter");
         let TestPromise: any = function (executor: any) {
             return new NativePromise(executor);
         };
         TestPromise.prototype = NativePromise.prototype;
-        TestPromise.all = TestPromise.allSettled = TestPromise.race = TestPromise.any = () => {
-            throw error;
-        };
+        arrForEach([ "all", "allSettled", "race", "any" ], (name) => {
+            let reads = 0;
+            // The first read finds the function, when the helper is created; the next one throws, when it is called
+            Object.defineProperty(TestPromise, name, {
+                get: () => {
+                    if (++reads > 1) {
+                        throw error;
+                    }
+
+                    return NativePromise[name];
+                }
+            });
+        });
 
         let promises: IPromise<any>[] = _withGlobalPromise(TestPromise, () => [
             createNativeAllPromise([ 1 ]),
@@ -466,8 +502,166 @@ describe("Native promise helpers that call the function of the native Promise cl
         ]);
 
         for (let idx = 0; idx < promises.length; idx++) {
-            assert.ok(await promises[idx].then(() => null, (reason) => reason) === error, "Expected the error of the function for promise " + idx);
+            assert.ok(await promises[idx].then(() => null, (reason) => reason) === error, "Expected the error of the getter for promise " + idx);
             assert.equal(promises[idx].state, "rejected", "Expected the state of promise " + idx);
+        }
+    });
+
+    it("set the state of a promise that the function creates with an executor that takes no functions and settles itself", async () => {
+        // As es6-promise's Promise.all: the function creates its promise with an executor that takes neither the resolve
+        // nor the reject function, and settles the promise with the functions that the class keeps for each promise
+        let TestPromise: any = function (executor: any) {
+            let settle: any;
+            let thePromise = new NativePromise((resolve: any, reject: any) => {
+                settle = { resolve: resolve, reject: reject };
+                executor(resolve, reject);
+            });
+            thePromise._settle = settle;
+
+            return thePromise;
+        };
+        TestPromise.prototype = NativePromise.prototype;
+        TestPromise.resolve = (value: any) => NativePromise.resolve(value);
+        arrForEach([ "all", "allSettled", "race", "any" ], (name) => {
+            TestPromise[name] = function (this: any, input: any) {
+                let thePromise = new this(function () {
+                    // Takes no functions
+                });
+                NativePromise[name](input).then((value: any) => thePromise._settle.resolve(value), (reason: any) => thePromise._settle.reject(reason));
+
+                return thePromise;
+            };
+        });
+
+        let error = new Error("rejected");
+        let promises: IPromise<any>[] = _withGlobalPromise(TestPromise, () => [
+            createNativeAllPromise([ 1, 2 ]),
+            createNativeAllSettledPromise([ 3 ]),
+            createNativeRacePromise([ 4 ]),
+            createNativeAnyPromise([ 5 ]),
+            createNativeAllPromise([ NativePromise.reject(error) ]),
+            createNativeRacePromise([ NativePromise.reject(error) ])
+        ]);
+
+        assert.deepEqual(await promises[0], [ 1, 2 ]);
+        assert.deepEqual(await promises[1], [ { status: "fulfilled", value: 3 } ]);
+        assert.equal(await promises[2], 4);
+        assert.equal(await promises[3], 5);
+        assert.ok(await promises[4].then(() => null, (reason) => reason) === error, "Expected the rejection of the all helper");
+        assert.ok(await promises[5].then(() => null, (reason) => reason) === error, "Expected the rejection of the race helper");
+        arrForEach(promises, (thePromise, idx) => {
+            assert.equal(thePromise.state, idx < 4 ? "resolved" : "rejected", "Expected the state of promise " + idx);
+        });
+    });
+
+    it("give the function a constructor with the reject function of the class", async () => {
+        // As lie's Promise.all and Promise.race, which reject an input that isn't an array with this.reject()
+        let error = new TypeError("must be an array");
+        let TestPromise: any = function (executor: any) {
+            return new NativePromise(executor);
+        };
+        TestPromise.prototype = NativePromise.prototype;
+        TestPromise.resolve = (value: any) => NativePromise.resolve(value);
+        TestPromise.reject = (reason: any) => NativePromise.reject(reason);
+        arrForEach([ "all", "allSettled", "race", "any" ], (name) => {
+            TestPromise[name] = function (this: any, input: any) {
+                return Array.isArray(input) ? NativePromise[name](input) : this.reject(error);
+            };
+        });
+
+        let promises: IPromise<any>[] = _withGlobalPromise(TestPromise, () => [
+            createNativeAllPromise("not an array" as any),
+            createNativeAllSettledPromise("not an array" as any),
+            createNativeRacePromise("not an array" as any),
+            createNativeAnyPromise("not an array" as any)
+        ]);
+
+        for (let idx = 0; idx < promises.length; idx++) {
+            let reason = await promises[idx].then(() => null, (reason) => reason);
+            assert.ok(reason === error, "Expected the error of the function for promise " + idx + " - " + dumpObj(reason));
+            assert.equal(promises[idx].state, "rejected", "Expected the state of promise " + idx);
+        }
+    });
+
+    it("read the resolve function of the class once, as the native function does", async () => {
+        let reads = 0;
+        // A Promise class with the native functions, which read the resolve function of the class they are called with
+        let TestPromise: any = function (executor: any) {
+            return new NativePromise(executor);
+        };
+        TestPromise.prototype = NativePromise.prototype;
+        Object.defineProperty(TestPromise, "resolve", {
+            get: () => {
+                reads++;
+                return (value: any) => NativePromise.resolve(value);
+            }
+        });
+
+        for (let name in helpers) {
+            if (!NativePromise[name]) {
+                continue;
+            }
+
+            TestPromise[name] = NativePromise[name];
+            reads = 0;
+            let thePromise = _withGlobalPromise(TestPromise, () => helpers[name]([ 1, 2, 3 ]));
+            assert.equal(reads, 1, "Expected the resolve function to be read once for " + name);
+            assert.ok(await thePromise.then(() => true, () => true), "Expected the promise of " + name + " to settle");
+        }
+    });
+
+    it("reject their promise without reading the input when the resolve function of the class isn't a function", async () => {
+        let TestPromise: any = function (executor: any) {
+            return new NativePromise(executor);
+        };
+        TestPromise.prototype = NativePromise.prototype;
+        TestPromise.resolve = "not a function";
+
+        for (let name in helpers) {
+            if (!NativePromise[name]) {
+                continue;
+            }
+
+            TestPromise[name] = NativePromise[name];
+            for (let isEmpty of [ false, true ]) {
+                let reads = 0;
+                let input = createIterable<number>({
+                    n: function () {
+                        reads++;
+                        this.v = reads;
+                        return isEmpty || reads > 2;
+                    }
+                });
+
+                let thePromise = _withGlobalPromise(TestPromise, () => helpers[name](input));
+                let reason = await thePromise.then(() => null, (reason) => reason);
+                let desc = name + (isEmpty ? " with an empty input" : "");
+                assert.ok(reason instanceof TypeError, "Expected a TypeError for " + desc + " - " + dumpObj(reason));
+                assert.equal(reads, 0, "Expected the input not to be read for " + desc);
+                assert.equal(thePromise.state, "rejected", "Expected the state of the promise of " + desc);
+            }
+        }
+    });
+
+    it("are already settled when they are returned for an empty input, as the promise of the native function is", async () => {
+        let expected: { [name: string]: string } = { all: "resolved", allSettled: "resolved", race: "pending", any: "rejected" };
+        for (let name in helpers) {
+            if (!NativePromise[name]) {
+                continue;
+            }
+
+            let called = false;
+            let thePromise = helpers[name]([]);
+            thePromise.then(() => {
+                called = true;
+            }, () => {
+                called = true;
+            });
+            assert.equal(thePromise.state, expected[name], "Expected the state of the promise of " + name + " when it is returned");
+            assert.ok(!called, "Expected the chained operations of " + name + " to execute asynchronously");
+
+            await createTimeoutPromise(10, true);
+            assert.equal(called, name !== "race", "Expected the chained operations of " + name + " to have executed");
         }
     });
 });
