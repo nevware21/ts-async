@@ -6,7 +6,7 @@
  * Licensed under the MIT license.
  */
 
-import { isFunction, isPromiseLike, utcNow } from "@nevware21/ts-utils";
+import { fnCall, isFunction, isPromiseLike, utcNow } from "@nevware21/ts-utils";
 import { IPromise } from "../interfaces/IPromise";
 import { createPromise } from "../promise/promise";
 import { doAwait } from "../promise/await";
@@ -19,7 +19,7 @@ function _doneChk<T>(isDone: boolean, state: IWhileState<T>, value: T, thisArg?:
     if (!result) {
         if (state.isDone && isFunction(state.isDone)) {
             // Handle synchronous or asynchronous isDone function
-            return doAwait(state.isDone.call(thisArg, state), (done) => {
+            return doAwait(fnCall(state.isDone, thisArg, state), (done) => {
                 state.iter++;
                 return !!done;
             });
@@ -220,7 +220,7 @@ export function doWhileAsync<T>(callbackFn: (state: IWhileState<T>) => T | IProm
             // Attempt to process the next item synchronously if possible (for performance -- to reduce the number of promises created)
             while (!isDone) {
                 try {
-                    let cbResult = callbackFn.call(thisArg, state);
+                    let cbResult = fnCall(callbackFn, thisArg, state);
                     if (isPromiseLike(cbResult)) {
                         promise = promise || _createPromise();
                         doAwait(cbResult, (res) => {
