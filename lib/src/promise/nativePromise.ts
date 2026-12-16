@@ -11,7 +11,7 @@ import { _createAllPromise, _createAllSettledPromise, _createAnyPromise, _create
 import { IPromise } from "../interfaces/IPromise";
 import { ePromiseState, STRING_STATES } from "../internal/state";
 import { AwaitedValue, PromiseExecutor } from "../interfaces/types";
-import { isFunction, objDefineProp, objHasOwnProperty, throwTypeError, getInst, ICachedValue, createCachedValue, safe } from "@nevware21/ts-utils";
+import { isFunction, objDefineProp, objHasOwnProperty, throwTypeError, getInst, ICachedValue, createCachedValue, safe, fnCall } from "@nevware21/ts-utils";
 import { STR_PROMISE } from "../internal/constants";
 import { IPromiseResult } from "../interfaces/IPromiseResult";
 
@@ -75,17 +75,59 @@ export function _clearPromiseCache(useNative: boolean) {
 //#endif
 }
 
+/**
+ * @internal
+ * @ignore
+ * Returns the runtime's native Promise class, or null when there is none (or the global Promise is not a function,
+ * which can't be used as a class) or the test hook disabled it.
+ */
+function _getPromiseCls(): PromiseConstructor {
+    if (!_promiseCls) {
+        let PrmCls = _useNative && safe(getInst<PromiseConstructor>, [STR_PROMISE]).v;
+        _promiseCls = createCachedValue<PromiseConstructor>(isFunction(PrmCls) ? PrmCls : null as any);
+    }
+
+    return _promiseCls.v;
+}
+
+/**
+ * @internal
+ * @ignore
+ * Returns the native helper that calls the function of the native Promise class with this name (e.g. `Promise.race`),
+ * or the helper that `func` creates when there is no such function.
+ * The native function creates its promise with the constructor that it is called with, so it is called with one that
+ * returns a promise from createNativePromise, which the native function then settles: as for the native function, the
+ * `then` property of the value is read once. Following the native function's promise with another promise would read
+ * it again (and use what that read returns, e.g. from a getter), and settle the helper's promise in a later microtask.
+ * When the function doesn't create its promise with that constructor (e.g. the functions of the PolyPromise class that
+ * the polyfills install as the global Promise), or throws, its promise (or error) is followed by a new promise.
+ * @param name - The name of the function of the native Promise class
+ * @param func - Creates the helper to use when the native Promise class doesn't have the function
+ */
 /*#__NO_SIDE_EFFECTS__*/
 export function _createNativePromiseHelper<F>(name: string, func: () => ICachedValue<F>): ICachedValue<F> {
-    !_promiseCls && (_promiseCls = createCachedValue<PromiseConstructor>((_useNative && safe(getInst, [STR_PROMISE]).v) || null as any));
-    if (_promiseCls.v && (_promiseCls.v as any)[name]) {
+    let PrmCls = _getPromiseCls();
+    if (PrmCls && isFunction((PrmCls as any)[name])) {
         return createCachedValue(function<T extends readonly unknown[] | []>(input: T, timeout?: number) {
+            let thePromise: IPromise<any>;
+            let PromiseCtor: any = function (executor: PromiseExecutor<any>) {
+                return thePromise = createNativePromise(executor);
+            };
+
+            // Each element is resolved by the native Promise class, as when its function is called on the class
+            PromiseCtor.resolve = (value: any) => PrmCls.resolve(value);
+
+            let result = safe(fnCall, [ (PrmCls as any)[name], PromiseCtor, input ]);
+            if (thePromise && result.v === thePromise) {
+                return thePromise;
+            }
+
             return createNativePromise((resolve, reject) => {
-                (_promiseCls.v as any)[name](input).then(resolve, reject);
+                result.e ? reject(result.e) : result.v.then(resolve, reject);
             });
         } as F);
     }
-    
+
     return func();
 }
 
@@ -109,10 +151,10 @@ export function _createNativePromiseHelper<F>(name: string, func: () => ICachedV
  * @param timeout - Optional timeout to wait before processing the items, defaults to zero, only used when Native promises are not available.
  */
 export function createNativePromise<T>(executor: PromiseExecutor<T>, timeout?: number): IPromise<T> {
-    !_promiseCls && (_promiseCls = createCachedValue<PromiseConstructor>((_useNative && safe(getInst, [STR_PROMISE]).v) || null as any));
-    const PrmCls = _promiseCls.v;
+    const PrmCls = _getPromiseCls();
     if (!PrmCls) {
-        return createAsyncPromise(executor);
+        // Pass the timeout on, so the chained operations are scheduled as documented
+        return createAsyncPromise(executor, timeout);
     }
 
     // Check the executor here, so a bad one throws synchronously as `new Promise()` does: the native
@@ -129,18 +171,21 @@ export function createNativePromise<T>(executor: PromiseExecutor<T>, timeout?: n
     }
 
     let thePromise = new PrmCls<T>((resolve, reject) => {
-        function _resolve(value: T) {
-            _state = ePromiseState.Resolved;
-            resolve(value);
+        function _settleFn(newState: ePromiseState, settle: (value: any) => void) {
+            return (value: any) => {
+                // Only the first call settles the native promise, so only it sets the state
+                _state === ePromiseState.Pending && (_state = newState);
+                settle(value);
+            };
         }
 
-        function _reject(reason: any) {
-            _state = ePromiseState.Rejected;
-            reject(reason);
+        let _reject = _settleFn(ePromiseState.Rejected, reject);
+        try {
+            executor(_settleFn(ePromiseState.Resolved, resolve), _reject);
+        } catch (e) {
+            // The native constructor would reject the promise, reject it here so its state is set too
+            _reject(e);
         }
-
-        executor(_resolve, _reject);
-
     }) as IPromise<T>;
 
     // A Promise class that isn't native (e.g. the PolyPromise class that the polyfills install as the global Promise
