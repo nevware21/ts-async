@@ -6,7 +6,7 @@
  * Licensed under the MIT license.
  */
 
-import { createCachedValue, ICachedValue } from "@nevware21/ts-utils";
+import { createCachedValue, fnCall, ICachedValue } from "@nevware21/ts-utils";
 import { _createAllPromise, _createAllSettledPromise, _createAnyPromise, _createRacePromise, _createRejectedPromise, _createResolvedPromise } from "./base";
 import { IPromise } from "../interfaces/IPromise";
 import { createNativePromise } from "./nativePromise";
@@ -46,7 +46,7 @@ export function setCreatePromiseImpl(
 export function createPromise<T>(executor: PromiseExecutor<T>, timeout?: number): IPromise<T>  {
     !_promiseCreator && (_promiseCreator = createCachedValue(createNativePromise));
 
-    return _promiseCreator.v.call(this, executor, timeout);
+    return fnCall(_promiseCreator.v, this, executor, timeout) as IPromise<T>;
 }
 
 /**

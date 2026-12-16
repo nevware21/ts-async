@@ -11,6 +11,7 @@ import { doWhileAsync } from "../../../src/helpers/doWhileAsync";
 import { isPromiseLike } from "@nevware21/ts-utils";
 import { createResolvedPromise } from "../../../src/promise/promise";
 import { createTimeoutPromise } from "../../../src/promise/timeoutPromise";
+import { IWhileState } from "../../../src/interfaces/IWhileState";
 
 describe("Validate doAwait", () => {
 
@@ -498,6 +499,32 @@ describe("Validate doAwait", () => {
 
         // We should have still processed all the items in the sequence
         assert.deepEqual(sequence, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10], "The sequence should be [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]");
+    });
+
+    it("calls a callback and a done check function that have their own call property without using it", () => {
+        let thisArg = {};
+        let callbackFn: any = function (this: any, state: IWhileState<number>) {
+            assert.equal(this, thisArg, "Expected the callback to be called with the thisArg");
+            return state.iter;
+        };
+        let isDoneFn: any = function (this: any, state: IWhileState<number>) {
+            assert.equal(this, thisArg, "Expected the done check function to be called with the thisArg");
+            return state.iter >= 3;
+        };
+
+        // e.g. a function with a static member named call, which a native function call (such as the callback of
+        // Array.prototype.forEach) doesn't use
+        callbackFn.call = function () {
+            throw new Error("The call property of the callback was used");
+        };
+        isDoneFn.call = function () {
+            throw new Error("The call property of the done check function was used");
+        };
+
+        const result = doWhileAsync<number>(callbackFn, isDoneFn, thisArg);
+
+        assert.equal(isPromiseLike(result), false, "The result should not be a promise");
+        assert.equal(result, 3, "The result should be the value of the last call of the callback");
     });
 });
 

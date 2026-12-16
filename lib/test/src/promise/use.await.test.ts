@@ -1019,6 +1019,33 @@ describe("Default helpers with a creator that doesn't catch an error of its exec
     });
 });
 
+describe("Default helpers with a creator that has its own call property", () => {
+    afterEach(() => {
+        setCreatePromiseImpl(null as any);
+    });
+
+    it("call the creator without using its call property", async () => {
+        let calls = 0;
+        let creator: any = function <T>(executor: PromiseExecutor<T>, timeout?: number) {
+            calls++;
+            return createAsyncPromise<T>(executor, timeout);
+        };
+
+        // e.g. a function with a static member named call
+        creator.call = function () {
+            throw new Error("The call property of the creator was used");
+        };
+        setCreatePromiseImpl(creator);
+
+        let promise = createPromise<number>((resolve) => {
+            resolve(42);
+        });
+
+        assert.equal(await promise, 42, "Expected the promise to be resolved by the executor");
+        assert.equal(calls, 1, "Expected createPromise to call the creator");
+    });
+});
+
 describe("All, race and any helpers with a timeout and an item that is a thenable", () => {
     afterEach(() => {
         setCreatePromiseImpl(null as any);
@@ -1184,6 +1211,20 @@ function batchTests(testKey: string, definition: TestDefinition) {
                     "Expected the message to name the type [" + typeof executor + "], not [" + thrown.message + "]");
             }
         });
+    });
+
+    it("Test promise with an executor that has its own call property, which a native Promise doesn't use", async () => {
+        let executor: any = function (resolve: (value: number) => void) {
+            resolve(42);
+        };
+
+        // e.g. a function with a static member named call
+        executor.call = function () {
+            throw new Error("The call property of the executor was used");
+        };
+
+        let promise = createNewPromise<number>(executor);
+        assert.equal(await promise, 42, "Expected the promise to be resolved by the executor");
     });
 
     it("Test clearing the default promise creator", async () => {

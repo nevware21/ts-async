@@ -155,4 +155,30 @@ describe("Validate forEachAsync", () => {
         assert.equal(copyItems.length, 6, "The forEach loop did not iterate over all items");
         assert.deepEqual(copyItems, arrSlice(items, 0, 6));
     });
+
+    it("calls a callback that has its own call property without using it", () => {
+        const items = ["item1", "item2", "item3"];
+        const thisArg = {};
+        let copyItems: Array<string> = [];
+        let expectedThis: any;
+        let callbackFn: any = function (this: any, value: string, index: number, array: string[]) {
+            assert.equal(this, expectedThis, "Expected the callback to be called with the thisArg, or the array without one");
+            assert.equal(array, items, "Expected the callback to be passed the array");
+            copyItems.push(value);
+        };
+
+        // e.g. a function with a static member named call, which Array.prototype.forEach doesn't use
+        callbackFn.call = function () {
+            throw new Error("The call property of the callback was used");
+        };
+
+        expectedThis = items;
+        assert.equal(arrForEachAsync(items, callbackFn), undefined, "The forEach loop was not canceled");
+        assert.deepEqual(copyItems, items);
+
+        copyItems = [];
+        expectedThis = thisArg;
+        assert.equal(arrForEachAsync(items, callbackFn, thisArg), undefined, "The forEach loop was not canceled");
+        assert.deepEqual(copyItems, items);
+    });
 });

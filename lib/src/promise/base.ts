@@ -10,7 +10,7 @@ import {
     arrSlice, dumpObj, getKnownSymbol, hasSymbol, isFunction, isUndefined,
     throwTypeError, WellKnownSymbols, objToString, scheduleTimeout, ITimerHandler, getWindow, isNode,
     getGlobal, objDefine, objDefineProp, iterForOf, isIterable, isArray, isMap, isSet, createCachedValue,
-    ICachedValue, safe, getInst, createCustomError, isObject, arrForEach, fnApply
+    ICachedValue, safe, getInst, createCustomError, isObject, arrForEach, fnApply, fnCall
 } from "@nevware21/ts-utils";
 import { doAwait } from "./await";
 import { _addDebugState, _promiseDebugEnabled } from "./debug";
@@ -619,7 +619,9 @@ export function _createPromise<T>(newPromise: PromiseCreatorFn, processor: Promi
             //#ifdef DEBUG
             _debugLog(_toString(), "Executing");
             //#endif
-            executor.call(
+            // The executor is called without reading its call property, as a native Promise calls it
+            fnCall(
+                executor,
                 _thePromise,
                 _createSettleIfFn(ePromiseState.Resolved, ePromiseState.Pending),
                 _rejectFn);

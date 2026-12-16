@@ -6,7 +6,7 @@
  * Licensed under the MIT license.
  */
 
-import { getLength } from "@nevware21/ts-utils";
+import { fnCall, getLength } from "@nevware21/ts-utils";
 import { IPromise } from "../interfaces/IPromise";
 import { doWhileAsync } from "./doWhileAsync";
 import { IWhileState } from "../interfaces/IWhileState";
@@ -85,7 +85,7 @@ export function arrForEachAsync<T = any>(theArray: ArrayLike<T>, callbackFn: (va
             return doWhileAsync((state) => {
                 const idx = state.iter;
                 if (idx in theArray) {
-                    return callbackFn.call(thisArg || theArray, theArray[idx], idx, theArray);
+                    return fnCall(callbackFn, thisArg || theArray, theArray[idx], idx, theArray as T[]);
                 }
             }, isDone);
         }
