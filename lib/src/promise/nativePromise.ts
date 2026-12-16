@@ -99,8 +99,17 @@ function _getPromiseCls(): PromiseConstructor {
  * returns a promise from createNativePromise, which the native function then settles: as for the native function, the
  * `then` property of the value is read once. Following the native function's promise with another promise would read
  * it again (and use what that read returns, e.g. from a getter), and settle the helper's promise in a later microtask.
+ * Only an executor that takes the resolve and reject functions (as the one that the native function passes does) is
+ * given a promise from createNativePromise, as only those functions set its `state`: a Promise class from a library
+ * (e.g. es6-promise's `Promise.all`) can create its promise with an executor that takes neither, and settle it itself.
  * When the function doesn't create its promise with that constructor (e.g. the functions of the PolyPromise class that
- * the polyfills install as the global Promise), or throws, its promise (or error) is followed by a new promise.
+ * the polyfills install as the global Promise, or such a library's function), or throws, its promise (or error) is
+ * followed by a new promise.
+ * The constructor's `resolve` calls the class's `resolve` function, which is read once before the function is called
+ * (as the native function reads it once), so each element is resolved by the class as when the function is called on
+ * the class; a `resolve` that isn't a function is passed on, so the native function rejects as it would. Its `reject`
+ * calls the class's `reject` function, which a library's function can call (e.g. lie's `Promise.all` rejects an input
+ * that isn't an array with it).
  * @param name - The name of the function of the native Promise class
  * @param func - Creates the helper to use when the native Promise class doesn't have the function
  */
@@ -110,20 +119,27 @@ export function _createNativePromiseHelper<F>(name: string, func: () => ICachedV
     if (PrmCls && isFunction((PrmCls as any)[name])) {
         return createCachedValue(function<T extends readonly unknown[] | []>(input: T, timeout?: number) {
             let thePromise: IPromise<any>;
-            let PromiseCtor: any = function (executor: PromiseExecutor<any>) {
-                return thePromise = createNativePromise(executor);
-            };
 
-            // Each element is resolved by the native Promise class, as when its function is called on the class
-            PromiseCtor.resolve = (value: any) => PrmCls.resolve(value);
+            // Reading the class's functions may also throw (e.g. a getter), which rejects the helper's promise
+            let result = safe(() => {
+                let resolveFn = PrmCls.resolve;
+                let PromiseCtor: any = function (executor: PromiseExecutor<any>) {
+                    return executor.length > 1 ? (thePromise = createNativePromise(executor)) : new PrmCls(executor);
+                };
 
-            let result = safe(fnCall, [ (PrmCls as any)[name], PromiseCtor, input ]);
+                PromiseCtor.resolve = isFunction(resolveFn) ? (value: any) => fnCall(resolveFn, PrmCls, value) : resolveFn;
+                PromiseCtor.reject = (reason: any) => PrmCls.reject(reason);
+
+                return fnCall((PrmCls as any)[name], PromiseCtor, input);
+            });
+
             if (thePromise && result.v === thePromise) {
                 return thePromise;
             }
 
             return createNativePromise((resolve, reject) => {
-                result.e ? reject(result.e) : result.v.then(resolve, reject);
+                // The function may also throw a falsy value (e.g. undefined), which is still its error
+                "e" in result ? reject(result.e) : result.v.then(resolve, reject);
             });
         } as F);
     }
@@ -146,8 +162,8 @@ export function _createNativePromiseHelper<F>(name: string, func: () => ICachedV
  * @group Alias
  * @group Promise
  * @group Native
- * @param executor - The function to be executed during the creation of the promise. Any errors thrown in the executor will
- * cause the promise to be rejected. The return value of the executor is always ignored
+ * @param executor - The function to be executed during the creation of the promise. An error thrown by the executor
+ * rejects the promise, unless the executor has already resolved or rejected it. The return value of the executor is always ignored
  * @param timeout - Optional timeout to wait before processing the items, defaults to zero, only used when Native promises are not available.
  */
 export function createNativePromise<T>(executor: PromiseExecutor<T>, timeout?: number): IPromise<T> {
@@ -214,8 +230,9 @@ export function createNativePromise<T>(executor: PromiseExecutor<T>, timeout?: n
  * @param input - The array or iterable of promises and / or values to wait to be resolved / rejected before resolving or rejecting the new promise
  * @param timeout - Optional timeout to wait before processing the items, defaults to zero, only used when Native promises are not available.
  * @returns A `Promise` that is resolved with an array of the values (an empty array when the input passed is empty)
- * when all the promises in the given input have resolved, or rejected when any of them rejects. When the native
- * `Promise.all` is used the returned promise is still "pending" when it is returned, also for an empty input.
+ * when all the promises in the given input have resolved, or rejected when any of them rejects. For an empty input it
+ * is already resolved when it is returned, as the promise of `Promise.all` is, while its chained operations still execute
+ * __asynchronously__.
  */
 export function createNativeAllPromise<T extends readonly unknown[] | []>(input: T, timeout?: number): IPromise<{ -readonly [P in keyof T]: AwaitedValue<T[P]>; }>;
 
@@ -233,8 +250,9 @@ export function createNativeAllPromise<T extends readonly unknown[] | []>(input:
  * @param input - The array or iterable of promises and / or values to wait to be resolved / rejected before resolving or rejecting the new promise
  * @param timeout - Optional timeout to wait before processing the items, defaults to zero, only used when Native promises are not available.
  * @returns A `Promise` that is resolved with an array of the values (an empty array when the input passed is empty)
- * when all the promises in the given input have resolved, or rejected when any of them rejects. When the native
- * `Promise.all` is used the returned promise is still "pending" when it is returned, also for an empty input.
+ * when all the promises in the given input have resolved, or rejected when any of them rejects. For an empty input it
+ * is already resolved when it is returned, as the promise of `Promise.all` is, while its chained operations still execute
+ * __asynchronously__.
  */
 export function createNativeAllPromise<T>(input: Iterable<T | PromiseLike<T>>, timeout?: number): IPromise<AwaitedValue<T>[]>;
 export function createNativeAllPromise(input: any, timeout?: number): IPromise<any> {
@@ -297,7 +315,8 @@ export const createNativeRejectedPromise: <T = never>(reason: any, timeout?: num
  * @group Native
  * @param input - An array of promises and / or values to wait to be resolved / rejected before resolving or rejecting the new promise
  * @param timeout - Optional timeout to wait before processing the items, defaults to zero, only used when Native promises are not available.
- * @returns A pending `Promise` that will resolve to an array of {@link IPromiseResult } objects that each describe the outcome of each promise.
+ * @returns A `Promise` that will resolve to an array of {@link IPromiseResult } objects that each describe the outcome of each promise.
+ * For an empty input it is already resolved when it is returned, as the promise of `Promise.allSettled` is.
  *
  * @example
  * ```ts
@@ -335,7 +354,8 @@ export function createNativeAllSettledPromise<T extends readonly unknown[] | []>
  * @group Native
  * @param values - An iterable of promises and / or values to wait to be resolved / rejected before resolving or rejecting the new promise
  * @param timeout - Optional timeout to wait before processing the items, defaults to zero, only used when Native promises are not available.
- * @returns A pending `Promise` that will resolve to an array of {@link IPromiseResult } objects that each describe the outcome of each promise.
+ * @returns A `Promise` that will resolve to an array of {@link IPromiseResult } objects that each describe the outcome of each promise.
+ * For an empty input it is already resolved when it is returned, as the promise of `Promise.allSettled` is.
  *
  * @example
  * ```ts
