@@ -19,6 +19,7 @@ import { createResolvedPromise, setCreatePromiseImpl } from "../../../src/promis
 import { setPromiseDebugState } from "../../../src/promise/debug";
 import { createTaskScheduler } from "../../../src/scheduler/taskScheduler";
 import { doAwait, doAwaitResponse } from "../../../src/promise/await";
+import sinon from "sinon";
 
 function failOnCall(value: any) {
     console.error("Failed on being called " + dumpObj(value));
@@ -121,6 +122,109 @@ describe("Validate taskScheduler Usage tests", async () => {
     });
 });
 
+describe("Validate taskScheduler timeouts", () => {
+    let clock: sinon.SinonFakeTimers;
+
+    beforeEach(() => {
+        // Disable lazy caching, so the fake timers are used
+        setBypassLazyCache(true);
+        clock = sinon.useFakeTimers();
+    });
+
+    afterEach(() => {
+        clock.restore();
+        setBypassLazyCache(false);
+    });
+
+    it("starts the timer of a task with a timeout only while the result of the task hasn't settled", () => {
+        let scheduler = createTaskScheduler(createSyncPromise, "settles-at-once");
+        let countTimers = () => {
+            clock.runMicrotasks();
+            return clock.countTimers();
+        };
+
+        // The timers of the scheduler itself, after a task without a timeout
+        let noTimeout = scheduler.queue(() => 1, "no timeout");
+        let timers = countTimers();
+        assert.equal(noTimeout.state, "resolved", "Expected the task to settle at once");
+
+        let value = scheduler.queue(() => 42, "value", 10);
+        assert.equal(value.state, "resolved", "Expected the task to settle at once");
+        assert.equal(countTimers(), timers, "Expected no timer for a task that returns a value");
+
+        let thenable = scheduler.queue(() => ({ then: (resolve: (value: number) => void) => resolve(53) }) as any, "thenable", 10);
+        assert.equal(thenable.state, "resolved", "Expected the task to settle at once");
+        assert.equal(countTimers(), timers, "Expected no timer for a task that returns a thenable that calls back synchronously");
+
+        let resolveLater: any = null;
+        let later = scheduler.queue(() => ({ then: (resolve: (value: number) => void) => {
+            resolveLater = resolve;
+        } }) as any, "later", 10);
+
+        assert.equal(later.state, "pending", "Expected the task to be running");
+        assert.equal(countTimers(), timers + 1, "Expected the timer of the task to be started");
+        resolveLater(7);
+        assert.equal(later.state, "resolved", "Expected the task to settle once its result does");
+        assert.ok(countTimers() <= timers, "Expected the timer of the task to be stopped");
+    });
+
+    it("doesn't start the timer of a task with a timeout whose result settles at once, even for a moment", () => {
+        let gbl: any = getGlobal();
+        let fakeSetTimeout = gbl.setTimeout;
+        let delays: number[] = [];
+
+        // Records the delay of each timer that is started, so one that is stopped again at once is also seen
+        gbl.setTimeout = function (this: any, ...args: any[]) {
+            delays.push(args[1]);
+            return fakeSetTimeout.apply(this, args);
+        };
+
+        try {
+            let scheduler = createTaskScheduler(createSyncPromise, "no-timer");
+
+            scheduler.queue(() => 42, "value", 10);
+            scheduler.queue(() => ({ then: (resolve: (value: number) => void) => resolve(53) }) as any, "thenable", 10);
+            assert.equal(delays.indexOf(10), -1, "Expected no timer for a task whose result settles at once");
+
+            let resolveLater: any = null;
+            scheduler.queue(() => ({ then: (resolve: (value: number) => void) => {
+                resolveLater = resolve;
+            } }) as any, "later", 10);
+
+            assert.notEqual(delays.indexOf(10), -1, "Expected the timer of a task whose result hasn't settled");
+            resolveLater(7);
+        } finally {
+            gbl.setTimeout = fakeSetTimeout;
+        }
+    });
+
+    it("times out a task whose result is a thenable that resolves with a promise that doesn't settle in time, as for a task whose result is that promise", () => {
+        let scheduler = createTaskScheduler(createSyncPromise, "follows");
+        let neverSettles = createSyncPromise<number>(() => {});
+        let outcome = "pending";
+
+        // The thenable calls back at once, with a promise that doesn't settle, which the task waits for, as await does
+        let task = scheduler.queue(() => ({ then: (resolve: (value: any) => void) => {
+            resolve(neverSettles);
+        } }) as any, "follows", 10);
+
+        task.then(() => {
+            outcome = "resolved";
+        }, (reason: any) => {
+            outcome = "rejected: " + reason.name;
+        });
+
+        clock.runMicrotasks();
+        assert.equal(task.state, "pending", "Expected the task to wait for the promise that its result resolves with");
+        assert.equal(outcome, "pending", "Expected the task not to settle before its timeout");
+
+        clock.tick(10);
+        clock.runMicrotasks();
+        assert.equal(task.state, "rejected", "Expected the task to time out");
+        assert.equal(outcome, "rejected: Timeout", "Expected the task to be rejected with the timeout error");
+    });
+});
+
 function batchTests(testKey: string, definition: TestDefinition) {
     let createNewPromise = definition.creator;
     let createRejectedPromise = definition.rejected;
@@ -205,6 +309,74 @@ function batchTests(testKey: string, definition: TestDefinition) {
             done();
         },
         failOnCall);
+    });
+
+    it("With a timeout and a task that returns a thenable, whose then property is read once", async () => {
+        let scheduler = createTaskScheduler(createNewPromise);
+        let reads = 0;
+        let thenable = {
+            get then(): any {
+                reads++;
+                return (resolve: (value: number) => void) => resolve(42);
+            }
+        };
+
+        assert.equal(await scheduler.queue<number>(() => thenable as any, "thenable", 10), 42, "Expected the value of the thenable");
+        assert.equal(reads, 1, "Expected the then property of the result of the task to be read once");
+
+        // A thenable that never settles is still rejected once the timeout has passed
+        let reason: any = null;
+        try {
+            await scheduler.queue<number>(() => ({ then: () => {} }) as any, "pending", 10);
+            assert.fail("Expected the task to be rejected");
+        } catch (e) {
+            reason = e;
+        }
+
+        assert.equal(reason && reason.name, "Timeout", "Expected the task to be rejected by its timeout, not [" + dumpObj(reason) + "]");
+        assert.equal(true, scheduler.idle, "The scheduler should be idle");
+    });
+
+    it("With a timeout and a task that returns a thenable whose then property throws, or a primitive value whose prototype has a then() function", async () => {
+        let scheduler = createTaskScheduler(createNewPromise);
+        let error = new Error("then getter");
+        let reason: any = null;
+
+        try {
+            await scheduler.queue<number>(() => {
+                return {
+                    get then(): any {
+                        throw error;
+                    }
+                } as any;
+            }, "throws", 10);
+            assert.fail("Expected the task to be rejected");
+        } catch (e) {
+            reason = e;
+        }
+
+        assert.equal(reason, error, "Expected the task to be rejected with the error, not [" + dumpObj(reason) + "]");
+        assert.equal(true, scheduler.idle, "The scheduler should be idle");
+
+        // The scheduler is idle, so the task is started at once and the prototype is restored before any other code can run
+        let proto: any = Number.prototype;
+        let thenCalls = 0;
+        let result: IPromise<number>;
+
+        proto.then = function (resolve: (value: any) => void) {
+            thenCalls++;
+            resolve(-1);
+        };
+
+        try {
+            result = scheduler.queue<number>(() => 42, "primitive", 10);
+        } finally {
+            delete proto.then;
+        }
+
+        assert.equal(thenCalls, 0, "Expected the then() of the prototype not to be called");
+        assert.equal(await result, 42, "Expected the value that the task returns");
+        assert.equal(true, scheduler.idle, "The scheduler should be idle");
     });
 
     it("With no promise create function and single task that throws", (done) => {

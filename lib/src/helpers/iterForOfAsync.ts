@@ -6,12 +6,13 @@
  * Licensed under the MIT license.
  */
 
-import { ICachedValue, WellKnownSymbols, createCachedValue, fnCall, getKnownSymbol, isIterator, isPromiseLike } from "@nevware21/ts-utils";
+import { ICachedValue, WellKnownSymbols, createCachedValue, fnCall, getKnownSymbol, isIterator } from "@nevware21/ts-utils";
 import { IPromise } from "../interfaces/IPromise";
 import { doWhileAsync } from "./doWhileAsync";
 import { IWhileState } from "../interfaces/IWhileState";
 import { DONE, RETURN, VALUE } from "../internal/constants";
 import { doAwait, doFinally } from "../promise/await";
+import { _IAwaitPromise, _getAwaitPromise } from "../promise/base";
 
 let _iterSymbol: ICachedValue<symbol>;
 let _iterAsyncSymbol: ICachedValue<symbol>;
@@ -121,6 +122,7 @@ export function iterForOfAsync<T = any>(iter: Iterator<T> | Iterable<T> | AsyncI
         if (theIter && isIterator(theIter)) {
 
             let result: void | number | IPromise<void | number>;
+            let thePromise: _IAwaitPromise | null = null;
             try {
                 result = doWhileAsync((state) => {
                     return doAwait(theIter.next(), (res) => {
@@ -139,15 +141,18 @@ export function iterForOfAsync<T = any>(iter: Iterator<T> | Iterable<T> | AsyncI
                     }
                 }, thisArg || theIter);
 
-                if (isPromiseLike(result)) {
-                    result = doFinally(result.catch(onFailed), onFinally);
+                // The result is checked as doWhileAsync checks the result of the callback, so a primitive value (e.g. -1)
+                // is returned as it is, even when its prototype has a then() function
+                thePromise = _getAwaitPromise(result);
+                if (thePromise) {
+                    result = doFinally(thePromise.t(null, onFailed), onFinally);
                 }
 
                 return result;
             } catch (failed) {
                 onFailed(failed);
             } finally {
-                if (result && !isPromiseLike(result)) {
+                if (result && !thePromise) {
                     onFinally();
                 }
             }

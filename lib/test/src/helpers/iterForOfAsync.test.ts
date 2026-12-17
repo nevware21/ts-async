@@ -835,4 +835,170 @@ describe("Validate iterForOfAsync", () => {
         assert.equal(values[0], 0);
         assert.equal(values[1], 1);
     });
+
+    it("doesn't overflow the stack when the callback returns thenables whose then() calls the callbacks synchronously", async () => {
+        let items: number[] = [];
+        let calls = 0;
+        for (let lp = 0; lp < 5000; lp++) {
+            items.push(lp);
+        }
+
+        // Each thenable calls back before its then() returns, which returns undefined
+        let result = iterForOfAsync(items, () => {
+            return {
+                then: (resolve: () => void) => {
+                    calls++;
+                    resolve();
+                }
+            } as any;
+        });
+
+        assert.equal(isPromiseLike(result), true, "Expected a promise, as the callback returns thenables");
+        assert.equal(await result, undefined, "Expected the iteration to complete");
+        assert.equal(calls, items.length, "Expected every item to be processed");
+    });
+
+    it("rejects with the reason of a thenable whose then() doesn't return a promise that the callback returns, after passing it to the throw() of the iterator", async () => {
+        let values: number[] = [];
+        let thrown: any[] = [];
+        let error = new Error("rejected");
+        let ctx: CreateIteratorContext<number> = {
+            n: function() {
+                ctx.v = values.length;
+                return false;
+            },
+            t: function (value) {
+                thrown.push(value);
+                return value;
+            }
+        };
+
+        let result = iterForOfAsync(createIterator(ctx), (value) => {
+            values.push(value);
+            return {
+                then: (resolve: () => void, reject: (reason: any) => void) => {
+                    setTimeout(() => value < 2 ? resolve() : reject(error), 1);
+                }
+            } as any;
+        });
+
+        let reason: any = null;
+        try {
+            await result;
+            assert.fail("Expected the promise to be rejected");
+        } catch (e) {
+            reason = e;
+        }
+
+        assert.equal(reason, error, "Expected the reason of the thenable");
+        assert.deepEqual(values, [ 0, 1, 2 ], "Expected the iteration to stop at the rejected thenable");
+        assert.equal(thrown.length, 1, "Expected the error to be passed to the throw() of the iterator once");
+    });
+
+    it("doesn't call the return() of the iterator while it waits for a promise that the callback returns", async () => {
+        let events: string[] = [];
+        let items = [ 1, 2, 3 ];
+        let ctx: CreateIteratorContext<number> = {
+            n: function() {
+                if (items.length) {
+                    ctx.v = items.shift();
+                    return false;
+                }
+
+                return true;
+            },
+            r: function (value) {
+                events.push("return");
+                return value;
+            }
+        };
+
+        let result = iterForOfAsync(createIterator(ctx), (value) => {
+            events.push("callback " + value);
+            return createTimeoutPromise(1, true);
+        });
+
+        events.push("iterForOfAsync returned");
+        assert.equal(isPromiseLike(result), true, "Expected a promise, as the callback returns a promise");
+        assert.equal(await result, undefined, "Expected the iteration to complete");
+        assert.deepEqual(events, [ "callback 1", "iterForOfAsync returned", "callback 2", "callback 3" ], "Expected every item to be processed, and return() not to be called, as the iteration completed");
+    });
+
+    it("calls the return() of an iterator without throw() once when a promise that the callback returns rejects", async () => {
+        let values: number[] = [];
+        let returned = 0;
+        let error = new Error("rejected");
+        let ctx: CreateIteratorContext<number> = {
+            n: function() {
+                ctx.v = values.length;
+                return false;
+            },
+            r: function (value) {
+                returned++;
+                return value;
+            }
+        };
+
+        let result = iterForOfAsync(createIterator(ctx), (value) => {
+            values.push(value);
+            return value < 2 ? createTimeoutPromise(1, true) : createTimeoutPromise<any>(1, false, error);
+        });
+
+        let reason: any = null;
+        try {
+            await result;
+            assert.fail("Expected the promise to be rejected");
+        } catch (e) {
+            reason = e;
+        }
+
+        assert.equal(reason, error, "Expected the reason of the rejected promise");
+        assert.deepEqual(values, [ 0, 1, 2 ], "Expected the iteration to stop at the rejected promise");
+        assert.equal(returned, 1, "Expected the return() of the iterator to be called once");
+    });
+
+    it("doesn't read the then property of the primitive value that stops the iteration, as await doesn't", () => {
+        let reads = 0;
+
+        Object.defineProperty(Number.prototype, "then", {
+            configurable: true,
+            get: function () {
+                reads++;
+                return undefined;
+            }
+        });
+
+        try {
+            let result = iterForOfAsync([ 1, 2, 3 ], () => -1);
+
+            assert.equal(result, -1, "Expected the value that stopped the iteration, synchronously");
+            assert.equal(reads, 0, "Expected the then property of the prototype not to be read");
+        } finally {
+            delete (Number.prototype as any).then;
+        }
+    });
+
+    it("returns the primitive value that stops the iteration as it is, even when its prototype has a then() function, as await does", () => {
+        let proto: any = Number.prototype;
+        let thenCalls = 0;
+        let values: number[] = [];
+
+        proto.then = function (resolve: (value: any) => void) {
+            thenCalls++;
+            resolve("the value of then()");
+        };
+
+        try {
+            let result = iterForOfAsync([ 1, 2, 3 ], (value) => {
+                values.push(value);
+                return -1;
+            });
+
+            assert.equal(result, -1, "Expected the value that stopped the iteration, synchronously");
+            assert.deepEqual(values, [ 1 ], "Expected the iteration to stop");
+            assert.equal(thenCalls, 0, "Expected the then() of the prototype not to be called");
+        } finally {
+            delete proto.then;
+        }
+    });
 });

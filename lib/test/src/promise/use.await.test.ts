@@ -1227,6 +1227,54 @@ function batchTests(testKey: string, definition: TestDefinition) {
         assert.equal(await promise, 42, "Expected the promise to be resolved by the executor");
     });
 
+    it("Test finally waits for a thenable that onFinally returns, reading its then property once", async () => {
+        let reads = 0;
+        let order: string[] = [];
+        let thenable = {
+            get then() {
+                reads++;
+                return (resolve: () => void) => {
+                    order.push("thenable");
+                    resolve();
+                };
+            }
+        };
+
+        // A then() that doesn't return a promise, as the native finally() waits for the result of onFinally
+        let value = await createResolvedPromise(42).finally(() => thenable as any);
+        assert.equal(value, 42, "Expected the value of the promise, not of the thenable");
+        assert.equal(reads, 1, "Expected the then property of the result of onFinally to be read once");
+        assert.deepEqual(order, [ "thenable" ], "Expected the thenable to be followed");
+
+        reads = 0;
+        let reason: any = null;
+        try {
+            await createRejectedPromise(new Error("rejected")).finally(() => thenable as any);
+            assert.fail("Expected the promise to be rejected");
+        } catch (e) {
+            reason = e;
+        }
+
+        assert.equal(reason && reason.message, "rejected", "Expected the reason of the promise");
+        assert.equal(reads, 1, "Expected the then property of the result of onFinally to be read once");
+
+        let rejecting = {
+            then: (_resolve: () => void, reject: (reason: any) => void) => {
+                reject(new Error("onFinally"));
+            }
+        };
+
+        reason = null;
+        try {
+            await createResolvedPromise(42).finally(() => rejecting as any);
+            assert.fail("Expected the promise to be rejected");
+        } catch (e) {
+            reason = e;
+        }
+
+        assert.equal(reason && reason.message, "onFinally", "Expected the rejection of the thenable that onFinally returns");
+    });
+
     it("Test clearing the default promise creator", async () => {
         setCreatePromiseImpl(null as any);
         let promise = createPromise((resolve) => {

@@ -6,10 +6,11 @@
  * Licensed under the MIT license.
  */
 
-import { fnCall, isFunction, isPromiseLike, utcNow } from "@nevware21/ts-utils";
+import { fnCall, isFunction, utcNow } from "@nevware21/ts-utils";
 import { IPromise } from "../interfaces/IPromise";
 import { createPromise } from "../promise/promise";
 import { doAwait } from "../promise/await";
+import { _getAwaitPromise } from "../promise/base";
 import { RejectPromiseHandler, ResolvePromiseHandler } from "../interfaces/types";
 import { IWhileState } from "../interfaces/IWhileState";
 
@@ -221,9 +222,11 @@ export function doWhileAsync<T>(callbackFn: (state: IWhileState<T>) => T | IProm
             while (!isDone) {
                 try {
                     let cbResult = fnCall(callbackFn, thisArg, state);
-                    if (isPromiseLike(cbResult)) {
+                    // The then property of a result is read once, as by await, to wait for it when it is a thenable
+                    let cbPromise = _getAwaitPromise(cbResult);
+                    if (cbPromise) {
                         promise = promise || _createPromise();
-                        doAwait(cbResult, (res) => {
+                        cbPromise.t((res: T) => {
                             try {
                                 doAwait(_doneChk(isDone, state, res, thisArg), _handleAsyncDone, reject);
                             } catch (e) {
@@ -234,10 +237,11 @@ export function doWhileAsync<T>(callbackFn: (state: IWhileState<T>) => T | IProm
                         // Break out of synchronous loop and wait for promise to resolve
                         return promise;
                     } else {
-                        let dnRes = _doneChk(isDone, state, cbResult, thisArg);
-                        if (isPromiseLike(dnRes)) {
+                        let dnRes = _doneChk(isDone, state, cbResult as T, thisArg);
+                        let dnPromise = _getAwaitPromise(dnRes);
+                        if (dnPromise) {
                             promise = promise || _createPromise();
-                            doAwait(dnRes, _handleAsyncDone, reject);
+                            dnPromise.t(_handleAsyncDone, reject);
 
                             // Break out of synchronous loop and wait for promise to resolve
                             return promise;
