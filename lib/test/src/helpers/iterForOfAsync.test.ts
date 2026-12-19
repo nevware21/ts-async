@@ -836,6 +836,35 @@ describe("Validate iterForOfAsync", () => {
         assert.equal(values[1], 1);
     });
 
+    it("waits for a thenable that the next() of the iterator returns, whose then() calls back later, as for await does", async () => {
+        let values: number[] = [];
+
+        let result = await iterForOfAsync<number>({
+            [Symbol.asyncIterator]() {
+                let idx = 0;
+                return {
+                    next() {
+                        let value = idx++;
+                        if (value > 10) {
+                            throw new Error("next() was called before the thenable that it returned resolved");
+                        }
+
+                        return {
+                            then: (resolve: (result: IteratorResult<number>) => void) => {
+                                setTimeout(() => resolve(value < 3 ? { value: value, done: false } : { value: undefined, done: true }), 1);
+                            }
+                        };
+                    }
+                };
+            }
+        } as any, (value) => {
+            values.push(value);
+        });
+
+        assert.equal(result, undefined, "Expected the result to be undefined once the iterator is done");
+        assert.deepEqual(values, [ 0, 1, 2 ], "Expected the callback to be called with the value of each thenable");
+    });
+
     it("doesn't overflow the stack when the callback returns thenables whose then() calls the callbacks synchronously", async () => {
         let items: number[] = [];
         let calls = 0;
