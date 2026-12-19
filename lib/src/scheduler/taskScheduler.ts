@@ -6,7 +6,7 @@
  * Licensed under the MIT license.
  */
 
-import { arrForEach, arrIndexOf, createCustomError, CustomErrorConstructor, getLength, isPromiseLike, ITimerHandler, objDefine, objDefineProp, scheduleTimeout, utcNow } from "@nevware21/ts-utils";
+import { arrForEach, arrIndexOf, createCustomError, CustomErrorConstructor, getLength, ITimerHandler, objDefine, objDefineProp, scheduleTimeout, utcNow } from "@nevware21/ts-utils";
 import { doAwait, doAwaitResponse } from "../promise/await";
 import { IPromise } from "../interfaces/IPromise";
 import { PromiseExecutor, RejectPromiseHandler, ResolvePromiseHandler,StartQueuedTaskFn } from "../interfaces/types";
@@ -279,12 +279,6 @@ export function createTaskScheduler(newPromise?: <T>(executor: PromiseExecutor<T
 
                 try {
                     let startResult = startAction(taskId);
-                    if (taskDetail.to && isPromiseLike(startResult)) {
-                        taskDetail.t = scheduleTimeout(() => {
-                            _promiseReject(_createError("Timeout", taskDetail));
-                        }, taskDetail.to);
-                    }
-
                     doAwait(startResult, (theResult) => {
                         _doCleanup(taskDetail);
                         try {
@@ -295,6 +289,14 @@ export function createTaskScheduler(newPromise?: <T>(executor: PromiseExecutor<T
                         onTaskReject = null;
                         onTaskResolve = null;
                     }, _promiseReject);
+
+                    // The task is still running when its result is a promise (or another thenable) that hasn't
+                    // settled yet, so doAwait() reads the then property of the result once, as await does
+                    if (taskDetail.to && onTaskResolve) {
+                        taskDetail.t = scheduleTimeout(() => {
+                            _promiseReject(_createError("Timeout", taskDetail));
+                        }, taskDetail.to);
+                    }
                 } catch (e) {
                     _promiseReject(e);
                 }

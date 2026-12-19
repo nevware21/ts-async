@@ -12,7 +12,6 @@ import {
     getGlobal, objDefine, objDefineProp, iterForOf, isIterable, isArray, isMap, isSet, createCachedValue,
     ICachedValue, safe, getInst, createCustomError, isObject, arrForEach, fnApply, fnCall
 } from "@nevware21/ts-utils";
-import { doAwait } from "./await";
 import { _addDebugState, _promiseDebugEnabled } from "./debug";
 import { IPromise } from "../interfaces/IPromise";
 import { PromisePendingProcessor, syncItemProcessor } from "./itemProcessor";
@@ -116,9 +115,12 @@ function _createOnce(): (callback: (value: any) => void) => (value: any) => void
 /**
  * @ignore
  * @internal
- * Creates a sync promise, which _awaitItems uses to follow a thenable that the thenable of an item resolves with. It is
- * never the helper's implementation, as that may call the callbacks later (e.g. once its timeout has passed, or the
- * runtime is idle), after those of an item that settles later
+ * Creates a sync promise, which _awaitItems uses to follow a thenable that the thenable of an item resolves with (and
+ * _thenFollow to follow a thenable whose then() doesn't return a promise, or calls a callback before it returns or
+ * while the properties of its result are read, which creates it after then() has returned, so none is created when
+ * then() returns a promise and no callback is called before it returns or while its properties are read). It is never
+ * the helper's implementation, as that may call the callbacks later (e.g. once its timeout has passed, or the runtime
+ * is idle), after those of an item that settles later
  * @param executor - The executor of the promise
  */
 function _createFollower<T>(executor: PromiseExecutor<T>): IPromise<T> {
@@ -418,14 +420,21 @@ export function _createPromise<T>(newPromise: PromiseCreatorFn, processor: Promi
         let thenFinally: any = onFinally;
         let catchFinally: any = onFinally;
         if (isFunction(onFinally)) {
+            // As for the native finally(), the result of onFinally is waited for (see _getAwaitPromise), and a rejection
+            // or an error from it rejects the promise, before the value is passed on or the reason is thrown again
+            let afterFinally = (onSettled: () => any) => {
+                let thePromise = _getAwaitPromise(onFinally());
+                return thePromise ? thePromise.t(onSettled) : onSettled();
+            };
+
             thenFinally = function(value: TResult1 | TResult2) {
-                return doAwait(onFinally && onFinally(), () => {
+                return afterFinally(() => {
                     return value;
                 });
             }
-    
+
             catchFinally = function(reason: any) {
-                return doAwait(onFinally && onFinally(), () => {
+                return afterFinally(() => {
                     throw reason;
                 });
             }
@@ -694,7 +703,159 @@ function _isNativePromise(value: any): boolean {
  * @param value - The value to check
  */
 function _isPromise(value: any): boolean {
-    return _isNativePromise(value) || (!!_getThen(value) && isFunction(value["catch"]) && isFunction(value["finally"]));
+    return _isNativePromise(value) || (!!_getThen(value) && _hasCatch(value) && isFunction(value["finally"]));
+}
+
+/**
+ * @ignore
+ * @internal
+ * Identifies whether the value has a catch() function, which with a then() function makes it a promise that is waited
+ * for with its own then() (see _getAwaitPromise), such as the promise of another library, which may have no finally()
+ * (e.g. a jQuery Deferred, or a promise polyfill from before ES2018). Reading it may throw (e.g. a getter or a Proxy)
+ * @param value - The value to check
+ */
+function _hasCatch(value: any): boolean {
+    return isFunction(value["catch"]);
+}
+
+/**
+ * @ignore
+ * @internal
+ * The promise that a value is waited for with (see _getAwaitPromise)
+ */
+export interface _IAwaitPromise {
+    /**
+     * The value when it is a promise, which is used as it is, otherwise a falsy value
+     */
+    p: any;
+
+    /**
+     * Calls the `then` function of the value with the callbacks, and returns the promise of their result (see
+     * _getAwaitPromise)
+     */
+    t: (onFulfilled?: any, onRejected?: any) => any;
+}
+
+/**
+ * @ignore
+ * @internal
+ * Identifies whether what the then() of a thenable returned is a promise (which _thenFollow returns when no callback
+ * was called before then() returned or while its properties were read): a native promise, which is checked first so
+ * its then property isn't read, or an object or function with then() and catch() functions. Reading its properties may
+ * throw or call a callback (e.g. a getter). It is called through safe(), not from a closure, so the callbacks (which
+ * the thenable may keep) don't keep that value alive
+ * @param result - What then() returned
+ */
+function _isThenPromise(result: any): boolean {
+    return _isNativePromise(result) || (_getThen(result) && _hasCatch(result));
+}
+
+/**
+ * @ignore
+ * @internal
+ * Calls the `then` function of a thenable that isn't a promise (see _getAwaitPromise) with the callbacks, and returns the
+ * promise of their result, as `await` waits for it:
+ * - Only the first call of either callback is used, as its then() may call them more than once, or call the other one
+ *   while the first is running.
+ * - When its then() returns a promise (a native promise, or an object or function with then() and catch() functions),
+ *   and neither callback is called before it returns or while its properties are read, that promise is returned and no
+ *   new promise is created: the callbacks call the handlers and return their result to it, or throw their error, as for
+ *   the then() of a promise, so a promise that the thenable resolves with is passed to the handlers as it is.
+ * - Otherwise a new sync promise is created once its then() has returned, which is settled with the value or reason of
+ *   the first call (kept until then, when it was made before then() returned), or when neither is called before its
+ *   then() throws, rejected with that error, as for `await`, and the result is the promise that the then() of the new
+ *   sync promise returns for the handlers, which is settled with their result. This is the case when its then() returns
+ *   undefined, itself or another thenable without catch() (e.g. the promise of a jQuery Deferred before 3.0, which
+ *   doesn't catch an error that a callback throws), or calls a callback before it returns (or while the properties of
+ *   its result are read). So in this case an error is never thrown to the thenable, the result of a handler is waited
+ *   for, and a then() that calls the callbacks synchronously doesn't grow the stack without bounds (e.g. in
+ *   doWhileAsync).
+ * @param value - The thenable
+ * @param thenFn - Its `then` function, which was read once
+ * @param onFulfilled - The handler to call with the value of the thenable
+ * @param onRejected - The handler to call with the reason of the thenable
+ */
+function _thenFollow(value: any, thenFn: any, onFulfilled?: any, onRejected?: any): any {
+    // The first call, as [ rejected, arg ] (or true, when the promise that its then() returned is the result, so the
+    // callbacks, which the thenable may keep, keep neither that promise nor the argument of the call), set before it is
+    // handled, so that a call from a handler (or any later call) is ignored
+    let called: any;
+    // Whether the promise that its then() returned is the result, to which the callbacks return the handlers' results
+    let isOwn: boolean;
+    // Settles the new promise with the first call, once it is created (only when its then() doesn't return a
+    // promise, or a callback is called before it returns or while the properties of its result are read)
+    let settle: any;
+
+    const _callback = (rejected?: boolean) => (arg: any) => {
+        if (!called) {
+            called = isOwn || [ rejected, arg ];
+            if (isOwn) {
+                // The handlers are called directly, so `this` is undefined, as for the then() of a native promise
+                let handler = rejected ? onRejected : onFulfilled;
+                if (!handler && rejected) {
+                    throw arg;
+                }
+
+                return handler ? handler(arg) : arg;
+            }
+
+            settle && settle();
+        }
+    };
+
+    let rejectCb = _callback(true);
+    // Called (as is the check below) without a closure, so the callbacks, which the thenable may keep, don't keep the
+    // thenable, its then() or what that returned alive
+    let theResult = safe(fnCall, [ thenFn, value, _callback(), rejectCb ]);
+    let result = theResult.v;
+
+    // Whether a callback was called is checked after checking whether the result is a promise, as reading its
+    // properties may call one (e.g. a getter). The result must also be truthy, as only a truthy result is returned (a
+    // value that isn't an object is a native promise only for a global Promise whose Symbol.hasInstance says it is)
+    isOwn = safe(_isThenPromise, [ result ]).v && !called && !!result;
+    if (!isOwn && "e" in theResult) {
+        // Its then() threw before calling either callback, which rejects, as for await (or after, which is ignored)
+        rejectCb(theResult.e);
+    }
+
+    // Otherwise a new promise is created, which is settled with the first call, whether it was made already or is later
+    return isOwn ? result : _createFollower((resolve, reject) => {
+        settle = () => (called[0] ? reject : resolve)(called[1]);
+        called && settle();
+    }).then(onFulfilled, onRejected);
+}
+
+/**
+ * @ignore
+ * @internal
+ * Returns the promise to wait for a value with, as `await` waits for it, or null when the value isn't a thenable, so it
+ * is used as it is: as for `await`, a primitive value is never a thenable, even when its prototype has a then() function.
+ * The `then` property of the value is read once, as by `await`, and the `then` function that was read is called with the
+ * callbacks:
+ * - A promise (a native promise, or an object or function with then() and catch() functions, see _hasCatch) is used as
+ *   it is, so its own implementation calls the callbacks and the result is the promise that its then() returns, of its
+ *   own type.
+ * - For any other thenable (e.g. an object with only a then() function) only the first call of either callback is used,
+ *   and the result is the promise that its then() returns, or when it doesn't return one (or throws, or calls a callback
+ *   before it returns or while the properties of its result are read) the promise that the then() of a new sync promise
+ *   returns for the callbacks (see _thenFollow).
+ * - An error from reading `then` (e.g. a getter or a Proxy that throws) is handled as one that a then() throws, so it is
+ *   passed to onRejected, as it rejects `await`.
+ * @param value - The value to wait for
+ */
+export function _getAwaitPromise(value: any): _IAwaitPromise | null {
+    let theThen = safe(_getThen, [ value ]);
+    let thenFn = theThen.v;
+    let isPromise = thenFn && safe(() => _isNativePromise(value) || _hasCatch(value)).v;
+
+    return (thenFn || "e" in theThen) ? {
+        p: isPromise && value,
+        t: (onFulfilled?: any, onRejected?: any) => isPromise ?
+            fnCall(thenFn, value, onFulfilled, onRejected) :
+            _thenFollow(value, thenFn || (() => {
+                throw theThen.e;
+            }), onFulfilled, onRejected)
+    } : null;
 }
 
 /**
