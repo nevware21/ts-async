@@ -198,7 +198,7 @@ describe("Validate taskScheduler timeouts", () => {
         }
     });
 
-    it("times out a task whose result is a thenable that resolves with a promise that doesn't settle in time, as for a task whose result is that promise", () => {
+    it("times out a task whose result is a thenable that resolves with a promise that doesn't settle in time", () => {
         let scheduler = createTaskScheduler(createSyncPromise, "follows");
         let neverSettles = createSyncPromise<number>(() => {});
         let outcome = "pending";

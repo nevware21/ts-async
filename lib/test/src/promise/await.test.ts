@@ -346,6 +346,47 @@ describe("Validate doAwait", () => {
         assert.equal(await (callsTwice as PromiseLike<number>), 1, "Expected await to use the value of the first call");
     });
 
+    it("ignores an error that the then() of a thenable throws after calling one of its callbacks, as await does", async () => {
+        let throwsAfterResolve = {
+            then: (resolve: (value: number) => void) => {
+                resolve(1);
+                throw new Error("ignored");
+            }
+        };
+        let throwsAfterReject = {
+            then: (resolve: (value: number) => void, reject: (reason: any) => void) => {
+                reject("rejected");
+                throw new Error("ignored");
+            }
+        };
+
+        let calls: any[] = [];
+        let resolved = doAwait(throwsAfterResolve as PromiseLike<number>, (value) => {
+            calls.push(value);
+            return value + 1;
+        }, (reason) => {
+            calls.push(reason);
+            return -1;
+        });
+
+        assert.equal(await resolved, 2, "Expected the result of the resolve function");
+        assert.deepEqual(calls, [ 1 ], "Expected only the resolve function to be called");
+        assert.equal(await (throwsAfterResolve as PromiseLike<number>), 1, "Expected await to ignore the error");
+
+        let rejected = doAwait(throwsAfterReject as PromiseLike<number>, () => "resolved", (reason) => reason);
+        assert.equal(await rejected, "rejected", "Expected the reject function to be called with the reason, not the error");
+
+        let awaitReason: any;
+        try {
+            await (throwsAfterReject as PromiseLike<number>);
+            assert.fail("Expected await to reject");
+        } catch (e) {
+            awaitReason = e;
+        }
+
+        assert.equal(awaitReason, "rejected", "Expected await to reject with the reason, not the error");
+    });
+
     it("passes a falsy value that the then() of a thenable throws to the reject function, as await does", async () => {
         let values: any[] = [ undefined, null, 0, "", false ];
         for (let lp = 0; lp < values.length; lp++) {

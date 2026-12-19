@@ -549,6 +549,29 @@ describe("Validate doAwait", () => {
         assert.deepEqual(reads, [ 1, 1, 1, 1, 1, 1 ], "Expected the then property of each thenable to be read once");
     });
 
+    it("waits for a thenable that the done check function returns, whose then() calls back later, as await does", async () => {
+        let calls = 0;
+        const result = doWhileAsync<number>((state) => {
+            calls++;
+            if (calls > 10) {
+                throw new Error("The callback was called before the thenable of the done check function resolved");
+            }
+
+            return state.iter;
+        }, (state) => {
+            let isDone = state.iter >= 2;
+            return {
+                then: (resolve: (value: boolean) => void) => {
+                    setTimeout(() => resolve(isDone), 1);
+                }
+            } as PromiseLike<boolean>;
+        });
+
+        assert.equal(isPromiseLike(result), true, "The result should be a promise");
+        assert.equal(await result, 2, "Expected the value of the callback when the thenable resolved with true");
+        assert.equal(calls, 3, "Expected the callback to be called again only once the thenable resolved with false");
+    });
+
     it("doesn't overflow the stack when the callback returns thenables whose then() calls the callbacks synchronously", async () => {
         let count = 10000;
         let calls = 0;
