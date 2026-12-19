@@ -526,5 +526,113 @@ describe("Validate doAwait", () => {
         assert.equal(isPromiseLike(result), false, "The result should not be a promise");
         assert.equal(result, 3, "The result should be the value of the last call of the callback");
     });
+
+    it("reads the then property of a thenable that the callback or the done check function returns once", async () => {
+        let reads: number[] = [];
+        // A thenable whose then() doesn't return a promise, and counts the reads of its then property
+        let createThenable = <T>(value: T): PromiseLike<T> => {
+            let idx = reads.length;
+            reads.push(0);
+            return {
+                get then(): any {
+                    reads[idx]++;
+                    return (resolve: (value: T) => void) => resolve(value);
+                }
+            } as any;
+        };
+
+        const result = doWhileAsync<number>((state) => createThenable(state.iter), (state) => createThenable(state.iter >= 2));
+
+        assert.equal(isPromiseLike(result), true, "The result should be a promise");
+        assert.equal(await result, 2, "The result should be the value of the last thenable that the callback returns");
+        assert.equal(reads.length, 6, "Expected the callback and the done check function to be called 3 times");
+        assert.deepEqual(reads, [ 1, 1, 1, 1, 1, 1 ], "Expected the then property of each thenable to be read once");
+    });
+
+    it("doesn't overflow the stack when the callback returns thenables whose then() calls the callbacks synchronously", async () => {
+        let count = 10000;
+        let calls = 0;
+
+        // Each thenable calls back before its then() returns, which returns undefined
+        const result = doWhileAsync<number>((state) => {
+            calls++;
+            return {
+                then: (resolve: (value: number) => void) => {
+                    resolve(state.iter);
+                }
+            } as any;
+        }, (state) => state.iter >= count);
+
+        assert.equal(await result, count, "Expected the value of the last thenable");
+        assert.equal(calls, count + 1, "Expected the callback to be called for every iteration");
+    });
+
+    it("rejects when reading the then property of a result of the callback or the done check function throws, as await does", async () => {
+        let error = new Error("then getter");
+        let createThrowing = (): PromiseLike<any> => {
+            return {
+                get then(): any {
+                    throw error;
+                }
+            } as any;
+        };
+
+        let cbCalls = 0;
+        let result = doWhileAsync<number>(() => {
+            cbCalls++;
+            return createThrowing();
+        });
+
+        assert.equal(isPromiseLike(result), true, "Expected a promise, as the result of the callback may be a thenable");
+        let reason: any = null;
+        try {
+            await result;
+            assert.fail("Expected the promise to be rejected");
+        } catch (e) {
+            reason = e;
+        }
+
+        assert.equal(reason, error, "Expected the promise to be rejected with the error");
+        assert.equal(cbCalls, 1, "Expected the loop to stop");
+
+        let doneCalls = 0;
+        result = doWhileAsync<number>((state) => state.iter, () => {
+            doneCalls++;
+            return createThrowing();
+        });
+
+        assert.equal(isPromiseLike(result), true, "Expected a promise, as the result of the done check function may be a thenable");
+        reason = null;
+        try {
+            await result;
+            assert.fail("Expected the promise to be rejected");
+        } catch (e) {
+            reason = e;
+        }
+
+        assert.equal(reason, error, "Expected the promise to be rejected with the error");
+        assert.equal(doneCalls, 1, "Expected the loop to stop");
+    });
+
+    it("uses a primitive value that the callback or the done check function returns as it is, even when its prototype has a then() function, as await does", () => {
+        let numberProto: any = Number.prototype;
+        let booleanProto: any = Boolean.prototype;
+        let thenCalls = 0;
+
+        numberProto.then = booleanProto.then = function (resolve: (value: any) => void) {
+            thenCalls++;
+            resolve("the value of then()");
+        };
+
+        try {
+            let result = doWhileAsync<number>((state) => state.iter, (state) => state.iter >= 2);
+
+            assert.equal(result, 2, "Expected the result synchronously, as the callback and the done check function return primitive values");
+            assert.equal(thenCalls, 0, "Expected the then() of the prototypes not to be called");
+        } finally {
+            delete numberProto.then;
+            delete booleanProto.then;
+        }
+    });
 });
 
