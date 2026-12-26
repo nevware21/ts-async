@@ -24,7 +24,9 @@
         "no-case-declarations": "off",
         "no-prototype-builtins": "off",
         "no-useless-escape": "off",                                 // Suppressing Error -- need to Review Later
-        "no-trailing-spaces": [ "warn", { "skipBlankLines": true }],// Enabled for auto fixing
+        // Enabled for auto fixing, except in comments: the build lints the pre-processed source, where ts-preproc needs the
+        // trailing space of a blank line that it commented out to restore the line after it
+        "no-trailing-spaces": [ "warn", { "skipBlankLines": true, "ignoreComments": true }],
         "no-const-assign": "error",
         "comma-dangle": [ "error", "never" ],                       // Enabled for auto fixing
         "security/detect-object-injection": "off",                  // Suppress Warning -- need to Review Later

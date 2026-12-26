@@ -12,7 +12,7 @@ import { IPromise } from "../interfaces/IPromise";
 import { AwaitedValue, PromiseExecutor } from "../interfaces/types";
 import { PROMISE_WRAPPER } from "../internal/constants";
 
-const toStringTagSymbol: symbol = getKnownSymbol(WellKnownSymbols.toStringTag) as typeof Symbol.toStringTag;
+const toStringTagSymbol: symbol = (/*#__PURE__*/getKnownSymbol<symbol>(WellKnownSymbols.toStringTag));
 
 /**
  * The PolyPromiseConstructor interface represents the constructor for the polyfill Promise object.

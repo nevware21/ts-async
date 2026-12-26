@@ -18,6 +18,10 @@
  * ES5 build is checked without a condition, with the ES5 build of ts-utils. Setting the conditions replaces esbuild's
  * default "module" condition, so it is kept, as a bundler that bundles an ES module would select it.
  *
+ * The create-promise checks give the size of a bundle that creates one promise with createPromise. With the es2015
+ * condition it doesn't include this package's own promise implementation, which the ES5 build falls back to on a runtime
+ * without a Promise class, and which is most of the size of the ES5 check.
+ *
  * No check has a time limit, so "running: false" stops @size-limit/time from running each bundle in headless Chrome,
  * which takes most of the time of the checks.
  */
@@ -72,6 +76,32 @@ function _es2015Checks(name, condition, fullLimit, zipLimit) {
     ];
 }
 
+/**
+ * Returns the full and gzipped checks of a bundle that creates one promise with createPromise
+ * @param name - The prefix of the checks' names
+ * @param build - The build's folder in lib/dist (es5 or es6)
+ * @param condition - The condition, if any
+ * @param fullLimit - The limit of the minified bundle
+ * @param zipLimit - The limit of the minified and gzipped bundle
+ */
+function _createPromiseChecks(name, build, condition, fullLimit, zipLimit) {
+    const check = {
+        path: "lib/dist/" + build + "/mod/ts-async.js",
+        import: "{ createPromise }",
+        ignore: _ignorePolyfills(build),
+        running: false
+    };
+
+    if (condition) {
+        check.modifyEsbuildConfig = _withCondition(condition);
+    }
+
+    return [
+        Object.assign({ name: name + "-create-promise", limit: fullLimit, brotli: false }, check),
+        Object.assign({ name: name + "-create-promise-zip", limit: zipLimit, gzip: true }, check)
+    ];
+}
+
 module.exports = [
     {
         name: "es5-full",
@@ -93,6 +123,8 @@ module.exports = [
     ..._es2015Checks("es2020", "es2020", "21 kb", "9.5 Kb"),
     ..._es2015Checks("es2022", "es2022", "21 kb", "9.5 Kb"),
     ..._es2015Checks("esnext", "esnext", "21 kb", "9.5 Kb"),
+    ..._createPromiseChecks("es5", "es5", null, "12.75 kb", "6 Kb"),
+    ..._createPromiseChecks("es6", "es6", "es2015", "2.5 kb", "1.25 Kb"),
     {
         name: "es5-promise",
         path: "lib/dist/es5/mod/ts-async.js",

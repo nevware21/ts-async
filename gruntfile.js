@@ -38,16 +38,12 @@ module.exports = function (grunt) {
             },
             "ts_async": {
                 // Default ES5
-                tsconfig: [
-                    {
-                        name: "./lib/tsconfig.json",
-                        outDir: "./lib/build/es5/mod"
-                    },
-                    {
-                        name:"./lib/tsconfig.es6.json",
-                        outDir: "./lib/build/es6/mod"
-                    }
-                ]
+                tsconfig: "./lib/tsconfig.json",
+                outDir: "./lib/build/es5/mod"
+            },
+            "ts_async_es6": {
+                tsconfig: "./lib/tsconfig.es6.json",
+                outDir: "./lib/build/es6/mod"
             },
             "ts_async-test": {
                 tsconfig: "./lib/test/tsconfig.test.json",
@@ -87,7 +83,10 @@ module.exports = function (grunt) {
     grunt.loadNpmTasks("@nevware21/grunt-eslint-ts");
 
     grunt.registerTask("rollupuglify", ["ts:rollupuglify" ]);
+    // The build pre-processes the source for each target (see preproc.json) before compiling it, so the ES5 and ES2015
+    // builds are separate tasks
     grunt.registerTask("ts_async", [ "lint:ts_async-fix", "lint:ts_async-test-fix", "ts:ts_async", "ts:ts_async-test" ]);
+    grunt.registerTask("ts_async_es6", [ "ts:ts_async_es6" ]);
     grunt.registerTask("ts_async-test", [ "lint:ts_async-test-fix", "ts:ts_async-test" ]);
     grunt.registerTask("ts_async-lint", [ "lint:ts_async-fix", "lint:ts_async-test-fix" ]);
     grunt.registerTask("dolint", [ "lint:ts_async", "lint:ts_async-test" ]);
