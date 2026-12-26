@@ -45,7 +45,13 @@
     "main": "dist/es5/main/ts-async.js",
     "esnext:main": "dist/es6/main/ts-async.js",
     "module": "dist/es5/mod/ts-async.js",
+    "browser": {
+        "./dist/es5/main/browser-impl.js": "./dist/es5/mod/ts-async.js",
+        "./dist/es6/main/browser-impl.js": "./dist/es6/mod/ts-async.js"
+    },
     "esnext": "dist/es6/mod/ts-async.js",
+    "esnext:module": "dist/es6/mod/ts-async.js",
+    "jsdelivr": "dist/es5/main/ts-async.js",
     "types": "dist/types/ts-async.d.ts",
     "typesVersions": {
         "<4.1": {
@@ -58,6 +64,65 @@
                 "dist/types-ts4.4/*"
             ]
         }
+    },
+    "exports": {
+        ".": {
+            "types": "./dist/types/ts-async.d.ts",
+            "esnext": {
+                "module": "./dist/es6/mod/ts-async.js",
+                "react-native": "./dist/es6/main/ts-async.js",
+                "node": "./dist/es6/main/ts-async.js",
+                "browser": {
+                    "import": "./dist/es6/mod/browser.js",
+                    "default": "./dist/es6/main/browser.js"
+                },
+                "import": "./dist/es6/mod/ts-async.js",
+                "default": "./dist/es6/main/ts-async.js"
+            },
+            "es2022": {
+                "module": "./dist/es6/mod/ts-async.js",
+                "react-native": "./dist/es6/main/ts-async.js",
+                "node": "./dist/es6/main/ts-async.js",
+                "browser": {
+                    "import": "./dist/es6/mod/browser.js",
+                    "default": "./dist/es6/main/browser.js"
+                },
+                "import": "./dist/es6/mod/ts-async.js",
+                "default": "./dist/es6/main/ts-async.js"
+            },
+            "es2020": {
+                "module": "./dist/es6/mod/ts-async.js",
+                "react-native": "./dist/es6/main/ts-async.js",
+                "node": "./dist/es6/main/ts-async.js",
+                "browser": {
+                    "import": "./dist/es6/mod/browser.js",
+                    "default": "./dist/es6/main/browser.js"
+                },
+                "import": "./dist/es6/mod/ts-async.js",
+                "default": "./dist/es6/main/ts-async.js"
+            },
+            "es2015": {
+                "module": "./dist/es6/mod/ts-async.js",
+                "react-native": "./dist/es6/main/ts-async.js",
+                "node": "./dist/es6/main/ts-async.js",
+                "browser": {
+                    "import": "./dist/es6/mod/browser.js",
+                    "default": "./dist/es6/main/browser.js"
+                },
+                "import": "./dist/es6/mod/ts-async.js",
+                "default": "./dist/es6/main/ts-async.js"
+            },
+            "module": "./dist/es5/mod/ts-async.js",
+            "react-native": "./dist/es5/main/ts-async.js",
+            "node": "./dist/es5/main/ts-async.js",
+            "browser": {
+                "import": "./dist/es5/mod/browser.js",
+                "default": "./dist/es5/main/browser.js"
+            },
+            "import": "./dist/es5/mod/ts-async.js",
+            "default": "./dist/es5/main/ts-async.js"
+        },
+        "./*": "./*"
     },
     "repository": {
         "type": "git",
@@ -95,7 +160,7 @@
         "preproc": "ts-preproc -C ../preproc.json -R .."
     },
     "dependencies": {
-        "@nevware21/ts-utils": ">= 0.21.0 < 2.x"
+        "@nevware21/ts-utils": ">= 0.21.3 < 2.x"
     },
     "devDependencies": {
         "@istanbuljs/nyc-config-typescript": "^1.0.2",

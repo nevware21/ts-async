@@ -94,6 +94,44 @@ The package provides a simple polyfill wrapper which is built around the `asynch
 
 This library plans to maintain ES5 compatibility for all versions of v0.x and v1.x releases
 
+### Using the ES2015 Build
+
+The package includes an ES5 build, which bundlers and Node use by default, and an ES2015 build (`dist/es6` and `bundle/es6`). If you don't need to support ES5 runtimes (e.g. IE), you can select the ES2015 build by adding one of the conditions of `@nevware21/ts-utils` to your bundler's conditions, which also selects the build of ts-utils for that condition. The builds of ts-utils for these conditions leave out the polyfills of the functions which their version and the versions before it added, so the bundle is smaller:
+
+| Condition | Build of this package | Build of ts-utils | Bundle that creates one promise with `createPromise` |
+|-----------|-----------------------|-------------------|------------------------------------------------------|
+| None (the default) | ES5 | ES5 | ~12.6 KB |
+| `es2015` | ES2015 | ES2015 | ~11.2 KB |
+| `es2020` | ES2015 | ES2020 | ~11.2 KB |
+| `es2022` | ES2015 | ES2022 | ~11.1 KB |
+| `esnext` | ES2015 | ESNext | ~11.1 KB |
+
+The code of this package is the same for ES2015 and later versions, so it doesn't have later builds, and each of these conditions selects its ES2015 build, so one condition selects a build of both packages. The bundles are minified with esbuild; the later builds of ts-utils leave out the polyfills of only a few of the functions which this package uses, so they make little difference to its size.
+
+For example, for the `es2015` condition (use `es2020`, `es2022` or `esnext` to also select that build of ts-utils):
+
+| Bundler | Option |
+|---------|--------|
+| Vite | `resolve: { conditions: ["es2015", ...defaultClientConditions] }` (with `import { defaultClientConditions } from "vite"`, as the option replaces the default conditions). Before Vite 6 use `conditions: ["es2015"]`, which adds to the default conditions |
+| webpack | `resolve: { conditionNames: ["es2015", "..."] }` (`"..."` keeps the default conditions) |
+| esbuild | `conditions: ["es2015", "module"]` (keep `module`, as esbuild only adds it when no conditions are set, from v0.16, and never for the `neutral` platform: without it a `neutral` bundle which both imports and requires the package includes two copies of it, and a `node` bundle uses the CommonJS build, which isn't tree-shaken, see the note on one copy below) |
+| Rollup | `nodeResolve({ exportConditions: ["es2015"] })` (with `@rollup/plugin-node-resolve`) |
+| Metro | `resolver: { unstable_conditionNames: ["react-native", "es2015"] }` (this replaces React Native's default `["react-native"]`, and without `react-native` a bundle for iOS or Android which both imports and requires the package includes two copies of it, see the note on one copy below; with Expo, which adds `react-native` for iOS and Android and `browser` for the web itself, use `["es2015"]`; Metro reads `exports` by default from v0.82, React Native 0.79, so before it also set `unstable_enablePackageExports: true`, and before v0.81.3, the first version which adds `require` and `import` itself, keep them in the list: `["require", "import", "react-native", "es2015"]`, or without `react-native` for Expo) |
+
+> Notes:
+> - Select a condition only when all of your target runtimes have the functions of its version, as for `@nevware21/ts-utils`: the `es2015` condition needs at least Chrome 49, Edge 14, Firefox 51, Safari 10 or Node 6, and the [ts-utils README](https://github.com/nevware21/ts-utils#using-the-es2015-and-later-builds) gives the versions which the later conditions need.
+> - When more than one of these conditions is set, ts-utils uses its latest build and this package its ES2015 build, e.g. the Angular CLI's esbuild builder adds the `es2020` and `es2015` conditions.
+> - A condition also selects the entry of every other package in your bundle that has it, so check that your target runtimes support the result.
+> - The `exports` map and the `browser` field have the same layout as those of `@nevware21/ts-utils` (from v0.21.2), so with the same conditions both packages use the same kind of module, and an import and a `require()` of the package get one copy of it (and of its settings, e.g. `setCreatePromiseImpl`): with `module` both use the ES module build (e.g. Vite, webpack, Rollup and esbuild with their defaults), with `react-native` or `node`, and not `module`, both use the CommonJS build (e.g. React Native, Node and Jest's node environment), and with `browser` and none of these both use the CommonJS build (e.g. Jest with jsdom), or the ES module build when the tool also reads the package's `browser` field (e.g. esbuild, Wrangler, and Metro for the web without `react-native`). A tool which sets none of these conditions (e.g. esbuild's `neutral` platform, or Metro for iOS or Android without `react-native`) gives an import the ES module build and a `require()` the CommonJS build, so a bundle which does both includes two copies: add `module` (or for Metro `react-native`) to its conditions. Vite 6 and 7 with `browser` and not `module` in `resolve.conditions` also include two copies, as they only use the `browser` field for the `require()`: keep `defaultClientConditions`, which has `module`. See [How a Bundler Selects a Build](https://nevware21.github.io/ts-utils/build-selection.html) for ts-utils.
+> - The folders of the ES module builds (`dist/es5/mod` and `dist/es6/mod`) have a `package.json` with `"type": "module"`, so a tool which uses Node's rules to tell whether a `.js` file is an ES module (e.g. Jest's ES module mode) loads them as ES modules.
+> - A tool which makes an import map, so a browser loads the package as ES modules without a bundler, and which sets `browser` and not `module`, must also apply the package's `browser` field, which replaces the CommonJS build that `mod/browser.js` loads with the ES module build. `@jsenv/importmap-node-module` doesn't support an object `browser` field, so with its default conditions the browser can't load the package: add `module` to its conditions. This is the same for ts-utils (from v0.21.2).
+> - For Vite this only changes the browser build, a server (SSR) build still uses the ES5 build, except that before Vite 6 the option also applies to a package which a server build bundles (e.g. with `ssr.noExternal`).
+> - These options were checked with Vite 8.4 (and 5.4 for the option before Vite 6), webpack 5.114, esbuild 0.28, Rollup 4 (with `@rollup/plugin-node-resolve` 16) and Metro 0.82 to 0.88.
+> - A bundler which doesn't read the package's `exports` (e.g. webpack 4) uses the `esnext` main field instead, e.g. `resolve: { mainFields: ["esnext", "browser", "module", "main"] }`, which changes every package in your bundle that has an `esnext` field. Bundlers which read `exports` ignore the main fields for this package.
+> - Node uses the ES5 CommonJS build for both `require()` and `import`, so both give the same module (and settings, e.g. `setCreatePromiseImpl`), or the ES2015 one with one of these conditions, e.g. `node --conditions=es2015`, which needs Node 14.9 or later (or 12.19 or a later 12.x).
+> - Every build has the same types (`dist/types/ts-async.d.ts`), so selecting a build doesn't change type checking.
+> - Import the package by its name. A file of the package can still be imported by its path with its extension (e.g. `@nevware21/ts-async/dist/es5/mod/ts-async.js`), but not without it, as the `exports` map doesn't add the extension, and not with Node 12.17 to 12.19, 13 or 14.0 to 14.12, which read the `exports` map but not its `"./*"` entry. Node 13.0 and 13.1 can't load the package by its name either, nor ts-utils, as they don't support conditions in an `exports` map. Use `@nevware21/ts-async/dist/types/ts-async.js` only for an `import type` in TypeScript, which reads the types from `dist/types/ts-async.d.ts`: there is no such `.js` file, so any other import of it compiles and then fails when it runs.
+
 ### TypeScript Type Definitions
 
 The published type definitions support TypeScript 3.6 and later.
