@@ -147,7 +147,7 @@ For full details see [v0.5.5...v0.5.6](https://github.com/nevware21/ts-async/com
 
 ## Dependencies
 
-- **Runtime dependency**: `@nevware21/ts-utils` (>= 0.12.6 < 2.x)
+- **Runtime dependency**: `@nevware21/ts-utils` (>= 0.21.3 < 2.x)
 - **Package manager**: Rush (for monorepo management) + npm
 - **Build**: TypeScript + Rollup + Grunt
 - **Testing**: Mocha + Karma + nyc coverage

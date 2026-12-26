@@ -71,7 +71,7 @@
         "npm-publish": "publish-npm -c ./publish-groups.json",
         "preproc-restore": "ts-preproc-restore -c ./preproc.json",
         "size": "size-limit",
-        "size-check": "node lib/test/bundle-size-check.js && node lib/test/bundle-pure-annotations-check.js && node lib/test/bundle-es5-check.js",
+        "size-check": "node lib/test/bundle-size-check.js && node lib/test/bundle-pure-annotations-check.js && node lib/test/bundle-es5-check.js && node lib/test/package-exports-check.js",
         "types-compat-check": "node lib/test/types-compat-check.js",
         "link-check": "node lib/test/readme-links-check.mjs",
         "readme-link-check": "npm run docs && npm run link-check"
@@ -93,7 +93,7 @@
         "node": ">= 0.8.0"
     },
     "dependencies": {
-        "@nevware21/ts-utils": ">= 0.21.0 < 2.x"
+        "@nevware21/ts-utils": ">= 0.21.3 < 2.x"
     },
     "devDependencies": {
         "@istanbuljs/nyc-config-typescript": "^1.0.2",
@@ -115,6 +115,7 @@
         "@typescript-eslint/parser": "^7.14.1",
         "acorn": "^8.16.0",
         "copyfiles": "^2.4.1",
+        "esbuild": "^0.28.2",
         "eslint": "^8.56.0",
         "eslint-formatter-codeframe": "^7.32.1",
         "eslint-plugin-security": "^1.7.1",
@@ -126,93 +127,5 @@
         "typedoc": "^0.28.2",
         "typedoc-github-theme": "^0.4.0",
         "typescript": "~5.2.2"
-    },
-    "size-limit": [
-        {
-            "name": "es5-full",
-            "path": "lib/dist/es5/mod/ts-async.js",
-            "limit": "23.5 kb",
-            "brotli": false,
-            "ignore": [
-                "lib/dist/es5/mod/polyfills.js",
-                "lib/dist/es5/mod/polyfills.*.js"
-            ]
-        },
-        {
-            "name": "es6-full",
-            "path": "lib/dist/es6/mod/ts-async.js",
-            "limit": "22.5 kb",
-            "brotli": false,
-            "ignore": [
-                "lib/dist/es6/mod/polyfills.js",
-                "lib/dist/es6/mod/polyfills.*.js"
-            ]
-        },
-        {
-            "name": "es5-zip",
-            "path": "lib/dist/es5/mod/ts-async.js",
-            "limit": "10 Kb",
-            "gzip": true,
-            "ignore": [
-                "lib/dist/es5/mod/polyfills.js",
-                "lib/dist/es5/mod/polyfills.*.js"
-            ]
-        },
-        {
-            "name": "es6-zip",
-            "path": "lib/dist/es6/mod/ts-async.js",
-            "limit": "10 Kb",
-            "gzip": true,
-            "ignore": [
-                "lib/dist/es6/mod/polyfills.js",
-                "lib/dist/es6/mod/polyfills.*.js"
-            ]
-        },
-        {
-            "name": "es5-promise",
-            "path": "lib/dist/es5/mod/ts-async.js",
-            "limit": "12.25 kb",
-            "import": "{ createAsyncPromise }",
-            "brotli": false,
-            "ignore": [
-                "lib/dist/es5/mod/polyfills.js",
-                "lib/dist/es5/mod/polyfills.*.js"
-            ]
-        },
-        {
-            "name": "es5-any",
-            "path": "lib/dist/es5/mod/ts-async.js",
-            "limit": "16 kb",
-            "import": "{ createAnyPromise }",
-            "brotli": false,
-            "ignore": [
-                "lib/dist/es5/mod/polyfills.js",
-                "lib/dist/es5/mod/polyfills.*.js"
-            ]
-        },
-        {
-            "name": "es5-race",
-            "path": "lib/dist/es5/mod/ts-async.js",
-            "limit": "14.75 kb",
-            "import": "{ createRacePromise }",
-            "brotli": false,
-            "ignore": [
-                "lib/dist/es5/mod/polyfills.js",
-                "lib/dist/es5/mod/polyfills.*.js"
-            ]
-        },
-        {
-            "name": "es5-polypromise",
-            "path": "lib/dist/es5/mod/ts-async.js",
-            "limit": "16.5 kb",
-            "import": "{ PolyPromise }",
-            "brotli": false
-        },
-        {
-            "name": "es5-polyfill",
-            "path": "lib/build/es5/mod/polyfills.js",
-            "limit": "17 kb",
-            "brotli": false
-        }
-    ]
+    }
 }
