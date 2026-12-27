@@ -143,7 +143,8 @@ function _addDebugState(theScheduler: any, nameFn: () => string, stateFn: () => 
  * @param newPromise - The function to use for creating a new promise when required, if not
  * provided this will default to {@link createPromise} which will use the default registered
  * promise creation function which defaults to runtime native promises or async Promise if not
- * supported by the runtime.
+ * supported by the runtime (only in the ES5 build; in the ES2015 build queuing a task then throws
+ * a `TypeError`, see `createNativePromise`).
  * @param name - The name you want to associated with this scheduler, mostly useful for debugging
  * @returns A new ITaskScheduler instance
  * @example
