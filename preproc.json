@@ -1,11 +1,17 @@
 // ------------------------------
-// Pre-processing group definitions
+// Pre-processing (@nevware21/ts-preproc) definitions
+//
+// ES_VERSION is the ES version of the build being created: 5 for the ES5 build (and the tests), and 2015 for the ES2015
+// build. Code that only a runtime without a feature needs (e.g. the fallback for a runtime without a Promise class) is
+// inside "//#if ES_VERSION < yyyy", where yyyy is the version that added the feature, so the build for that version leaves
+// it out, as for @nevware21/ts-utils, and code that only that build needs is inside "//#if ES_VERSION >= yyyy". The build
+// processes the source with the es5 and then the es6 definition before compiling it for that build, and then restores it.
 // ------------------------------
 {
     "repoRoot": ".",
     "default": {
         "group": "ts-async",
-        "definition": "prod"
+        "definition": "es5"
     },
     "groups": {
         "ts-async": [
@@ -13,12 +19,18 @@
         ]
     },
     "definitions": {
-        "prod": {
+        "es5": {
+            "ES_VERSION": 5
+        },
+        "es6": {
+            "ES_VERSION": 2015
         },
         "debug": {
+            "ES_VERSION": 5,
             "DEBUG": true
         },
         "test": {
+            "ES_VERSION": 5,
             "TEST": true
         }
     }

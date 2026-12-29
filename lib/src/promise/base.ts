@@ -28,7 +28,8 @@ import { _debugLog } from "./debug";
 //#endif
 
 const NODE_UNHANDLED_REJECTION = "unhandledRejection";
-const UNHANDLED_REJECTION = NODE_UNHANDLED_REJECTION.toLowerCase();
+// Not NODE_UNHANDLED_REJECTION.toLowerCase(), as a bundler keeps a call in every bundle, also in one that doesn't use it
+const UNHANDLED_REJECTION = "unhandledrejection";
 
 let _currentPromiseId: number[] = [];
 let _uniquePromiseId = 0;
@@ -689,6 +690,13 @@ export function _createAllPromise(newPromise: PromiseCreatorFn): (input: any, ..
  */
 function _isNativePromise(value: any): boolean {
     let PrmCls = getInst<PromiseConstructor>(STR_PROMISE);
+
+    //#if ES_VERSION >= 2015
+    // Also find the class without a global object, as _getPromiseCls() does, so its promises are recognized
+    // Source that isn't pre-processed also has this block, so without a global object (only) it differs from the ES5 build
+    PrmCls = PrmCls || (typeof Promise !== "undefined" ? Promise : null as any);
+    //#endif
+
     return isFunction(PrmCls) && value instanceof PrmCls;
 }
 

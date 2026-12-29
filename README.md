@@ -96,17 +96,25 @@ This library plans to maintain ES5 compatibility for all versions of v0.x and v1
 
 ### Using the ES2015 Build
 
-The package includes an ES5 build, which bundlers and Node use by default, and an ES2015 build (`dist/es6` and `bundle/es6`). If you don't need to support ES5 runtimes (e.g. IE), you can select the ES2015 build by adding one of the conditions of `@nevware21/ts-utils` to your bundler's conditions, which also selects the build of ts-utils for that condition. The builds of ts-utils for these conditions leave out the polyfills of the functions which their version and the versions before it added, so the bundle is smaller:
+The package includes an ES5 build, which bundlers and Node use by default, and an ES2015 build (`dist/es6` and `bundle/es6`). If you don't need to support ES5 runtimes (e.g. IE), you can select the ES2015 build by adding one of the conditions of `@nevware21/ts-utils` to your bundler's conditions, which also selects the build of ts-utils for that condition. In the ES2015 build of this package `createPromise` has no fallback for a runtime without a `Promise` class, so a bundle only includes this package's own promise implementation when it uses it, and the builds of ts-utils for these conditions leave out the polyfills of the functions which their version and the versions before it added. This makes the bundle smaller:
 
 | Condition | Build of this package | Build of ts-utils | Bundle that creates one promise with `createPromise` |
 |-----------|-----------------------|-------------------|------------------------------------------------------|
 | None (the default) | ES5 | ES5 | ~12.6 KB |
-| `es2015` | ES2015 | ES2015 | ~11.2 KB |
-| `es2020` | ES2015 | ES2020 | ~11.2 KB |
-| `es2022` | ES2015 | ES2022 | ~11.1 KB |
-| `esnext` | ES2015 | ESNext | ~11.1 KB |
+| `es2015` | ES2015 | ES2015 | ~2.2 KB |
+| `es2020` | ES2015 | ES2020 | ~2.2 KB |
+| `es2022` | ES2015 | ES2022 | ~2.2 KB |
+| `esnext` | ES2015 | ESNext | ~2.2 KB |
 
 The code of this package is the same for ES2015 and later versions, so it doesn't have later builds, and each of these conditions selects its ES2015 build, so one condition selects a build of both packages. The bundles are minified with esbuild; the later builds of ts-utils leave out the polyfills of only a few of the functions which this package uses, so they make little difference to its size.
+
+Most of the ~12.6 KB is this package's own promise implementation. The ES5 build needs it because `createNativePromise`, the default of `createPromise`, uses `createAsyncPromise` when the runtime doesn't have a `Promise` class. The ES2015 build doesn't have this fallback, as every ES2015 runtime has a `Promise` class, so with one of these conditions:
+
+- A bundle that only uses `createPromise`, `createNativePromise`, their resolved and rejected helpers (e.g. `createResolvedPromise`) or `createTimeoutPromise` doesn't include that implementation: it is ~2.2 to ~3.4 KB with one of them, and ~4 KB with all of them.
+- The other functions that create or wait for a promise still include that implementation, so a bundle that uses one of them is at least ~10.5 KB: the `createAsync*`, `createSync*` and `createIdle*` functions, `PolyPromise`, the all, allSettled, race and any helpers (including the native ones), `doAwait`, `doAwaitResponse`, `doFinally`, `arrForEachAsync`, `iterForOfAsync`, `doWhileAsync` and `createTaskScheduler`.
+- Without a `Promise` class `createNativePromise`, and each function that uses it, throws a `TypeError` (`Promise: not supported by this runtime`), until one is added (e.g. by a polyfill). By default that includes `createPromise` and the other default helpers, `createTimeoutPromise`, the `queue()` function of a task scheduler, and `arrForEachAsync`, `iterForOfAsync` and `doWhileAsync` as soon as they have to wait for a promise or another thenable (e.g. one that the callback returns). If you need the ES2015 build on such a runtime, call `setCreatePromiseImpl(createAsyncPromise)` first, so these use this package's own implementation (the native helpers still throw).
+
+A library that publishes its own bundle with this package in it can set the condition when it creates that bundle, if every runtime that the library supports has the functions of the condition's version, which include the `Promise` class (see the notes below). A bundle for ES5 runtimes keeps the default build, and its size.
 
 For example, for the `es2015` condition (use `es2020`, `es2022` or `esnext` to also select that build of ts-utils):
 

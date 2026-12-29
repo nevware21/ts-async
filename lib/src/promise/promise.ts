@@ -24,6 +24,8 @@ let _anyCreator: ICachedValue<<T extends readonly unknown[] | []>(values: T, tim
  * functions, as such these functions should only be used when switching implementations would have not unexpected
  * consequences like switching from a `createSyncPromise` to `createIdlePromise` where idle promises have a possibility
  * of never getting called during application shutdown or during an expected timeframe.
+ * The default is {@link createNativePromise}, which throws a `TypeError` in the ES2015 build when the runtime has no
+ * `Promise` class: set `createAsyncPromise` to use that build on such a runtime.
  * @group Alias
  * @group Promise
  * @param creator - The creator function to call when a new promise is required.
@@ -36,12 +38,13 @@ export function setCreatePromiseImpl(
 
 /**
  * Creates a Promise instance using the current default promise creator that when resolved or rejected will execute
- * its pending chained operations.
+ * its pending chained operations. By default this is {@link createNativePromise}, which throws a `TypeError` in the
+ * ES2015 build when the runtime has no `Promise` class (see {@link setCreatePromiseImpl}).
  * @group Alias
  * @group Promise
  * @param executor - The function to be executed during the creation of the promise. Any errors thrown in the executor will
  * cause the promise to be rejected. The return value of the executor is always ignored
- * @param timeout - Optional timeout to wait before processing the items, passed to the current promise implementation (see {@link setCreatePromiseImpl}), the default {@link createNativePromise | native} implementation only uses it when Native promises are not available.
+ * @param timeout - Optional timeout to wait before processing the items, passed to the current promise implementation (see {@link setCreatePromiseImpl}), the default {@link createNativePromise | native} implementation only uses it in the ES5 build when Native promises are not available.
  */
 export function createPromise<T>(executor: PromiseExecutor<T>, timeout?: number): IPromise<T>  {
     !_promiseCreator && (_promiseCreator = createCachedValue(createNativePromise));
@@ -61,7 +64,7 @@ export function createPromise<T>(executor: PromiseExecutor<T>, timeout?: number)
  * @group Promise
  * @group All
  * @param input - The array of promises and / or values to wait to be resolved / rejected before resolving or rejecting the new promise
- * @param timeout - Optional timeout to wait before processing the items, passed to the current promise implementation (see {@link setCreatePromiseImpl}), the default {@link createNativePromise | native} implementation only uses it when Native promises are not available.
+ * @param timeout - Optional timeout to wait before processing the items, passed to the current promise implementation (see {@link setCreatePromiseImpl}), the default {@link createNativePromise | native} implementation only uses it in the ES5 build when Native promises are not available.
  * @returns
  * <ul>
  * <li> An already resolved `Promise`, if the input passed is empty.
@@ -84,7 +87,7 @@ export function createAllPromise<T extends readonly unknown[] | []>(input: T, ti
  * @group Promise
  * @group All
  * @param input - The iterable of promises and / or values to wait to be resolved / rejected before resolving or rejecting the new promise
- * @param timeout - Optional timeout to wait before processing the items, passed to the current promise implementation (see {@link setCreatePromiseImpl}), the default {@link createNativePromise | native} implementation only uses it when Native promises are not available.
+ * @param timeout - Optional timeout to wait before processing the items, passed to the current promise implementation (see {@link setCreatePromiseImpl}), the default {@link createNativePromise | native} implementation only uses it in the ES5 build when Native promises are not available.
  * @returns
  * <ul>
  * <li> An already resolved `Promise`, if the input passed is empty.
@@ -115,7 +118,7 @@ export function createAllPromise(input: any, timeout?: number): IPromise<any> {
  * @group Promise
  * @group Resolved
  * @param value - Optional, the value to be used by this `Promise`, which can also be a `Promise` or a thenable to resolve. When called without a value the promise is resolved with `undefined` (an `IPromise<void>`).
- * @param timeout - Optional timeout to wait before processing the items, passed to the current promise implementation (see {@link setCreatePromiseImpl}), the default {@link createNativePromise | native} implementation only uses it when Native promises are not available.
+ * @param timeout - Optional timeout to wait before processing the items, passed to the current promise implementation (see {@link setCreatePromiseImpl}), the default {@link createNativePromise | native} implementation only uses it in the ES5 build when Native promises are not available.
  */
 export const createResolvedPromise: {
     (): IPromise<void>;
@@ -134,7 +137,7 @@ export const createResolvedPromise: {
  * @group Promise
  * @group Rejected
  * @param reason - The rejection reason
- * @param timeout - Optional timeout to wait before processing the items, passed to the current promise implementation (see {@link setCreatePromiseImpl}), the default {@link createNativePromise | native} implementation only uses it when Native promises are not available.
+ * @param timeout - Optional timeout to wait before processing the items, passed to the current promise implementation (see {@link setCreatePromiseImpl}), the default {@link createNativePromise | native} implementation only uses it in the ES5 build when Native promises are not available.
  */
 export const createRejectedPromise: <T = never>(reason: any, timeout?: number) => IPromise<T> = (/*#__PURE__*/_createRejectedPromise(createPromise));
 
@@ -153,7 +156,7 @@ export const createRejectedPromise: <T = never>(reason: any, timeout?: number) =
  * @group Promise
  * @group AllSettled
  * @param input - An array of promises and / or values to wait to be resolved / rejected before resolving or rejecting the new promise
- * @param timeout - Optional timeout to wait before processing the items, passed to the current promise implementation (see {@link setCreatePromiseImpl}), the default {@link createNativePromise | native} implementation only uses it when Native promises are not available.
+ * @param timeout - Optional timeout to wait before processing the items, passed to the current promise implementation (see {@link setCreatePromiseImpl}), the default {@link createNativePromise | native} implementation only uses it in the ES5 build when Native promises are not available.
  * @returns A pending `Promise` that will resolve to an array of {@link IPromiseResult } objects that each describe the outcome of each promise.
  *
  * @example
@@ -193,7 +196,7 @@ export function createAllSettledPromise<T extends readonly unknown[] | []>(input
  * @group Promise
  * @group AllSettled
  * @param values - An iterable of promises and / or values to wait to be resolved / rejected before resolving or rejecting the new promise
- * @param timeout - Optional timeout to wait before processing the items, passed to the current promise implementation (see {@link setCreatePromiseImpl}), the default {@link createNativePromise | native} implementation only uses it when Native promises are not available.
+ * @param timeout - Optional timeout to wait before processing the items, passed to the current promise implementation (see {@link setCreatePromiseImpl}), the default {@link createNativePromise | native} implementation only uses it in the ES5 build when Native promises are not available.
  * @returns A pending `Promise` that will resolve to an array of {@link IPromiseResult } objects that each describe the outcome of each promise.
  *
  * @example
@@ -235,7 +238,7 @@ export function createAllSettledPromise(input: any, timeout?: number): IPromise<
  * @group Promise
  * @group Race
  * @param values - An array of promises and / or values.
- * @param timeout - Optional timeout to wait before processing the items, passed to the current promise implementation (see {@link setCreatePromiseImpl}), the default {@link createNativePromise | native} implementation only uses it when Native promises are not available.
+ * @param timeout - Optional timeout to wait before processing the items, passed to the current promise implementation (see {@link setCreatePromiseImpl}), the default {@link createNativePromise | native} implementation only uses it in the ES5 build when Native promises are not available.
  * @returns A Promise that settles with the eventual state of the first promise in the iterable to settle. In other words, it fulfills if the
  * first promise to settle is fulfilled, and rejects if the first promise to settle is rejected. The returned promise remains pending forever
  * if the iterable passed is empty. If the iterable passed is non-empty but contains no pending promises, the returned promise will settle
@@ -255,7 +258,7 @@ export function createRacePromise<T extends readonly unknown[] | []>(values: T, 
  * @group Promise
  * @group Race
  * @param values - An iterable of promises and / or values.
- * @param timeout - Optional timeout to wait before processing the items, passed to the current promise implementation (see {@link setCreatePromiseImpl}), the default {@link createNativePromise | native} implementation only uses it when Native promises are not available.
+ * @param timeout - Optional timeout to wait before processing the items, passed to the current promise implementation (see {@link setCreatePromiseImpl}), the default {@link createNativePromise | native} implementation only uses it in the ES5 build when Native promises are not available.
  * @returns A Promise that settles with the eventual state of the first promise in the iterable to settle. In other words, it fulfills if the
  * first promise to settle is fulfilled, and rejects if the first promise to settle is rejected. The returned promise remains pending forever
  * if the iterable passed is empty. If the iterable passed is non-empty but contains no pending promises, the returned promise will settle
@@ -278,7 +281,7 @@ export function createRacePromise(values: any, timeout?: number): IPromise<any> 
  * @group Promise
  * @group Any
  * @param values - An array of promises and / or values.
- * @param timeout - Optional timeout to wait before processing the items, passed to the current promise implementation (see {@link setCreatePromiseImpl}), the default {@link createNativePromise | native} implementation only uses it when Native promises are not available.
+ * @param timeout - Optional timeout to wait before processing the items, passed to the current promise implementation (see {@link setCreatePromiseImpl}), the default {@link createNativePromise | native} implementation only uses it in the ES5 build when Native promises are not available.
  * @returns A new Promise that is:
  * - Already rejected, if the iterable passed is empty.
  * - Asynchronously fulfilled, when any of the promises in the given iterable fulfills. The fulfillment value
@@ -301,7 +304,7 @@ export function createAnyPromise<T extends readonly unknown[] | []>(values: T, t
  * @group Promise
  * @group Any
  * @param values - An iterable of promises and / or values.
- * @param timeout - Optional timeout to wait before processing the items, passed to the current promise implementation (see {@link setCreatePromiseImpl}), the default {@link createNativePromise | native} implementation only uses it when Native promises are not available.
+ * @param timeout - Optional timeout to wait before processing the items, passed to the current promise implementation (see {@link setCreatePromiseImpl}), the default {@link createNativePromise | native} implementation only uses it in the ES5 build when Native promises are not available.
  * @returns A new Promise that is:
  * - Already rejected, if the iterable passed is empty.
  * - Asynchronously fulfilled, when any of the promises in the given iterable fulfills. The fulfillment value
