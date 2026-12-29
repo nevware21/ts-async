@@ -6,13 +6,13 @@
  * Licensed under the MIT license.
  */
 
-import { ICachedValue, WellKnownSymbols, createCachedValue, fnCall, getKnownSymbol, isIterator } from "@nevware21/ts-utils";
+import { ICachedValue, WellKnownSymbols, createCachedValue, fnCall, getKnownSymbol, isIterator, safe } from "@nevware21/ts-utils";
 import { IPromise } from "../interfaces/IPromise";
 import { doWhileAsync } from "./doWhileAsync";
 import { IWhileState } from "../interfaces/IWhileState";
 import { DONE, RETURN, VALUE } from "../internal/constants";
-import { doAwait, doFinally } from "../promise/await";
-import { _IAwaitPromise, _getAwaitPromise } from "../promise/base";
+import { doAwait } from "../promise/await";
+import { _getAwaitPromise } from "../promise/base";
 
 let _iterSymbol: ICachedValue<symbol>;
 let _iterAsyncSymbol: ICachedValue<symbol>;
@@ -30,8 +30,19 @@ let _iterAsyncSymbol: ICachedValue<symbol>;
  *
  * The `callbackFn` may execute `synchronously` or `asynchronously` and if the `callbackFn` returns a `Promise`
  * then the next iteration will not be called until the promise is resolved. If the `callbackFn` returns a `Promise`
- * that is rejected then the iteration will stop and the promise returned by iterForEachAsync will be rejected with
- * the same error.
+ * that is rejected then the iteration will stop and the promise returned by iterForOfAsync will be rejected with
+ * the same error. If the `callbackFn` throws, the error is thrown synchronously, unless the `callbackFn` or the `next()`
+ * or `return()` function of the iterator returned a promise: then iterForOfAsync returns a promise that is rejected with
+ * the error.
+ *
+ * As with `for await`, the iterator is closed by calling its `return()` function (when it has one) once, without an
+ * argument, when the `callbackFn` stops the iteration or fails. When that returns a promise it is waited for, also for a
+ * sync iterator (where `for await` doesn't wait for it).
+ * - When the `callbackFn` returned -1 an error from `return()` is thrown, or rejects the returned promise.
+ * - When the `callbackFn` failed an error from `return()` is ignored, so you always get the error of the `callbackFn`.
+ *
+ * The iterator is not closed when it completes, or when it fails itself (its `next()` function throws or returns a promise
+ * that is rejected, or reading its result throws), and its `throw()` function is never called.
  * @remarks
  * If Symbols are NOT supported then the iterable MUST be using the same polyFill for the well know symbols, as used
  * by the library. If the iterable is using a different polyFill then the `iter` MUST be an Iterator\<T\> and not an
@@ -80,31 +91,27 @@ let _iterAsyncSymbol: ICachedValue<symbol>;
  * ```
  */
 export function iterForOfAsync<T = any>(iter: Iterator<T> | Iterable<T> | AsyncIterator<T> | AsyncIterable<T>, callbackFn: (value: T, count: number, iter?: Iterator<T> | AsyncIterator<T>) => void | number | IPromise<void | number>, thisArg?: any): void | number | IPromise<void | number> {
-    let err: { e: any };
-    let iterResult: IteratorResult<T>;
     let theIter: AsyncIterator<T> | Iterator<T> = iter as AsyncIterator<T> | Iterator<T>;
 
-    function onFailed(failed: any): never  {
-        err = { e: failed };
-        if (theIter.throw) {
-            iterResult = null;
-            theIter.throw(err);
-        }
+    // Only set once the callback is called with a value, so the iterator is not closed when it is done or fails itself
+    let closeIter = false;
 
-        throw failed;
+    function _closeIter(): any {
+        // Reset first, so the iterator is only closed once, also when closing it fails
+        closeIter = false;
+
+        let returnFn: any = theIter[RETURN];
+
+        return returnFn && fnCall(returnFn, theIter);
     }
 
-    function onFinally() {
-        try {
-            if (iterResult && !iterResult[DONE]) {
-                theIter[RETURN] && theIter[RETURN](iterResult);
-            }
-        } finally {
-            if (err) {
-                // eslint-disable-next-line no-unsafe-finally
-                throw err.e;
-            }
+    function _onFailed(reason: any): any {
+        function _throwReason(): never {
+            throw reason;
         }
+
+        // Any error from closing the iterator is ignored, but it is waited for
+        return doAwait(closeIter ? safe(_closeIter).v : null, _throwReason, _throwReason);
     }
 
     if (iter) {
@@ -120,41 +127,36 @@ export function iterForOfAsync<T = any>(iter: Iterator<T> | Iterable<T> | AsyncI
         }
         
         if (theIter && isIterator(theIter)) {
-
-            let result: void | number | IPromise<void | number>;
-            let thePromise: _IAwaitPromise | null = null;
             try {
-                result = doWhileAsync((state) => {
-                    return doAwait(theIter.next(), (res) => {
-                        iterResult = res;
+                let result = doWhileAsync<void | number>((state) => {
+                    closeIter = false;
+
+                    return doAwait<IteratorResult<T>, void | number>(theIter.next(), (res) => {
                         if (!res[DONE]) {
-                            return fnCall(callbackFn, thisArg || theIter, iterResult[VALUE], state.iter, theIter);
+                            let value = res[VALUE];
+
+                            closeIter = true;
+                            return fnCall(callbackFn, thisArg || theIter, value, state.iter, theIter);
                         }
-                    }, (reason) => {
-                        state.isDone = true;
-                        onFailed(reason);
                     });
                 }, (state: IWhileState<void | number>) => {
-                    if (!iterResult || iterResult[DONE] || state.res === -1) {
-                        onFinally();
+                    if (!closeIter) {
+                        // The iterator is done
                         return true;
+                    }
+
+                    if (state.res === -1) {
+                        return doAwait<any, boolean>(_closeIter(), () => true);
                     }
                 }, thisArg || theIter);
 
                 // The result is checked as doWhileAsync checks the result of the callback, so a primitive value (e.g. -1)
                 // is returned as it is, even when its prototype has a then() function
-                thePromise = _getAwaitPromise(result);
-                if (thePromise) {
-                    result = doFinally(thePromise.t(null, onFailed), onFinally);
-                }
+                let thePromise = _getAwaitPromise(result);
 
-                return result;
+                return thePromise ? thePromise.t(null, _onFailed) : result;
             } catch (failed) {
-                onFailed(failed);
-            } finally {
-                if (result && !thePromise) {
-                    onFinally();
-                }
+                return _onFailed(failed);
             }
         }
     }
