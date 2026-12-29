@@ -10,7 +10,7 @@ import {
     arrSlice, dumpObj, getKnownSymbol, hasSymbol, isFunction, isUndefined,
     throwTypeError, WellKnownSymbols, objToString, scheduleTimeout, ITimerHandler, getWindow, isNode,
     getGlobal, objDefine, objDefineProp, iterForOf, isIterable, isArray, isMap, isSet, createCachedValue,
-    ICachedValue, safe, getInst, createCustomError, isObject, arrForEach, fnApply, fnCall
+    ICachedValue, safe, getInst, createCustomError, isObject, arrForEach, fnApply, fnCall, getProcess
 } from "@nevware21/ts-utils";
 import { _addDebugState, _promiseDebugEnabled } from "./debug";
 import { IPromise } from "../interfaces/IPromise";
@@ -572,7 +572,8 @@ export function _createPromise<T>(newPromise: PromiseCreatorFn, processor: Promi
                 //#ifdef DEBUG
                 _debugLog(_toString(), "Emitting " + NODE_UNHANDLED_REJECTION);
                 //#endif
-                process.emit(NODE_UNHANDLED_REJECTION, _settledValue, _thePromise);
+                // Not the global process by its name, as webpack 4 and Browserify add a shim to a bundle that uses it
+                getProcess().emit(NODE_UNHANDLED_REJECTION, _settledValue, _thePromise);
             } else {
                 let gbl = getWindow() || getGlobal();
     
