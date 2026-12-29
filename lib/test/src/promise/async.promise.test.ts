@@ -12,6 +12,7 @@ import { arrForEach, dumpObj, getGlobal, isNode, isWebWorker, objHasOwn, schedul
 import { createAsyncAllPromise, createAsyncPromise, createAsyncRejectedPromise, createAsyncResolvedPromise } from "../../../src/promise/asyncPromise";
 import { IPromise } from "../../../src/interfaces/IPromise";
 import { setPromiseDebugState } from "../../../src/promise/debug";
+import { setDisableFakeTimersDetection } from "../../../src/promise/itemProcessor";
 
 function _expectException(cb: () => void, message: string) {
     try {
@@ -60,6 +61,9 @@ describe("Validate createAsyncPromise() timeout usages", () => {
         clock = sinon.useFakeTimers();
         _unhandledEvents = [];
 
+        // These tests expect each callback of a chain to wait for its own (fake) 0ms timeout
+        setDisableFakeTimersDetection(false);
+
         function _debug(id: string, message: string) {
             //console && console.log && console.log("!!Debug[" + id + "]:" + message);
         }
@@ -94,6 +98,9 @@ describe("Validate createAsyncPromise() timeout usages", () => {
 
         clock.tick(5000);
         clock.restore();
+
+        // Restore the default
+        setDisableFakeTimersDetection();
         
         // Re-Ensable lazy caching
         setBypassLazyCache(false);

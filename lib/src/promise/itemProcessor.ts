@@ -6,7 +6,7 @@
  * Licensed under the MIT license.
  */
 
-import { arrForEach, isNumber, scheduleMicrotask, scheduleTimeout } from "@nevware21/ts-utils";
+import { arrForEach, isNumber, isUndefined, scheduleMicrotask, scheduleTimeout } from "@nevware21/ts-utils";
 import { IPromise } from "../interfaces/IPromise";
 import { PromiseExecutor } from "../interfaces/types";
 import { _normalizeTimeoutValue } from "../internal/timeout_helpers";
@@ -46,11 +46,12 @@ let _syncChainDepth = 0;
 /**
  * Sets the maximum number of consecutive promise reaction continuations (chained `then`/`catch`/`finally`
  * handlers becoming ready to run) that will be executed synchronously, within the same JavaScript call
- * stack, before this library forces an async "hop" (microtask; or a 0ms timeout when Sinon fake timers
- * are enabled) to unwind the stack before continuing. This is a safety-net against unbounded call-stack
- * growth (and eventual `RangeError: Maximum call stack size exceeded`) which could otherwise occur when
- * synchronously resolving very deep or recursively chained promises, or a "hostile" thenable whose
- * `then()` implementation resolves itself recursively and synchronously.
+ * stack, before this library forces an async "hop" (a microtask; or a 0ms timeout when the detection of fake
+ * timers is enabled and they are active, see {@link setDisableFakeTimersDetection}) to unwind the stack
+ * before continuing. This is a safety-net against unbounded call-stack growth (and eventual
+ * `RangeError: Maximum call stack size exceeded`) which could otherwise occur when synchronously resolving
+ * very deep or recursively chained promises, or a "hostile" thenable whose `then()` implementation resolves
+ * itself recursively and synchronously.
  * The depth is only ever consumed while continuations are being run synchronously (eg. via
  * {@link createSyncPromise}, or once an asynchronous processor's own timer / microtask / idle callback
  * has already fired). When the limit is exceeded, the current continuation is deferred so the stack can
@@ -82,53 +83,60 @@ export function setMaxSyncPromiseChainDepth(maxDepth?: number): void {
 /**
  * @internal
  * @ignore
- * When `true`, {@link _scheduleCallback} doesn't check for a patched `setTimeout.clock`, see
+ * When `true`, {@link _scheduleCallback} checks for a patched `setTimeout.clock`, see
  * {@link setDisableFakeTimersDetection}.
  */
-let _disableFakeTimersDetection: boolean;
+let _detectFakeTimers: boolean;
 
 /**
- * Enables or disables this library's automatic detection of Sinon-style fake timers (a patched
- * `setTimeout` exposing a `.clock` property). By default (and when this function has never been called,
- * or has been called with `undefined`) detection remains active -- this is the existing / historical
- * behavior, so any global that patches `setTimeout` and happens to also expose a `.clock` property (not
- * necessarily Sinon) will still be treated as fake timers and change this library's internal scheduling
- * (eg. using a `0ms` timeout "hop" instead of a microtask when deferring a queued continuation).
- * Passing `true` disables the detection so it always behaves as though fake timers are **not** present
- * (real microtask / timer scheduling is always used), which avoids that false-positive fingerprinting
- * risk for consumers who don't rely on it. Passing `false` re-enables detection.
+ * Enables or disables this library's detection of Sinon-style fake timers (a patched `setTimeout` exposing
+ * a `.clock` property), which is only for tests and is disabled by default (v0.7.0 enabled it by default).
+ *
+ * While it is enabled and fake timers are active, a deferred callback (eg. of `createAsyncPromise`) runs
+ * from a `0ms` timeout instead of a microtask, so `clock.tick()` runs it. A test needs this when:
+ * - It relies on `clock.tick()` to run the callbacks and its fake timers don't fake `queueMicrotask` (which Sinon
+ * only does by default from v19, and never in a web worker).
+ * - It expects each callback of a chain to wait for its own timeout.
+ * - A callback runs the clock itself (eg. it calls `clock.tick()`), as Sinon then runs the faked microtasks that it
+ * is already running again, including this callback.
+ *
+ * While it is disabled a deferred callback (eg. of `createAsyncPromise` without a timeout above zero) always runs
+ * from a microtask, so a test with fake timers must call `setBypassLazyCache(true)` (from `@nevware21/ts-utils`)
+ * for the current `queueMicrotask` to be used, as it is otherwise cached: `clock.tick()` then also runs the
+ * callback when the fake timers include `queueMicrotask`. When more than about 1000 faked microtasks run without the
+ * clock moving on (eg. a long chain), Sinon throws an error, unless the test raises its `loopLimit` option.
  * @since 0.7.0
  * @group Promise
- * @param disable - When `true` (or any other truthy value), disables fake timer detection so a patched
- * `setTimeout.clock` is ignored. When `false` (or any other falsy value), (re-)enables detection.
- * When `undefined`, restores the default (detection enabled).
+ * @param disable - When `false` (or any other falsy value except `undefined`), enables the detection. When `true`
+ * (or any other truthy value), disables it so a patched `setTimeout.clock` is ignored. When `undefined`, restores
+ * the default (detection disabled).
  * @example
  * ```ts
- * // Disable fake timer detection -- this library will never treat a patched
- * // setTimeout.clock as an indication that fake timers are active
- * setDisableFakeTimersDetection(true);
- *
- * // Re-enable detection
+ * // Enable the detection for a test, so clock.tick() runs the callbacks of createAsyncPromise
  * setDisableFakeTimersDetection(false);
  *
- * // Restore the default (detection enabled)
+ * // Disable it -- a patched setTimeout.clock is ignored
+ * setDisableFakeTimersDetection(true);
+ *
+ * // Restore the default (detection disabled)
  * setDisableFakeTimersDetection();
  * ```
  */
 export function setDisableFakeTimersDetection(disable?: boolean): void {
-    _disableFakeTimersDetection = !!disable;
+    _detectFakeTimers = !isUndefined(disable) && !disable;
 }
 
 /**
  * @internal
  * @ignore
  * Schedules the callback to run in a microtask.
- * To support tests, when Sinon fake timers are active (they expose their clock as `setTimeout.clock`) it uses a 0ms
- * timeout instead, as ticking the fake clock runs the timeouts but not the microtasks.
+ * To support tests which enable it (see {@link setDisableFakeTimersDetection}), it uses a 0ms timeout instead when
+ * Sinon fake timers are active (they expose their clock as `setTimeout.clock`), so ticking the fake clock runs the
+ * callback also when `queueMicrotask` isn't faked.
  * @param callback - The function to call
  */
 function _scheduleCallback(callback: () => void): void {
-    if (!_disableFakeTimersDetection && (setTimeout as any).clock) {
+    if (_detectFakeTimers && (setTimeout as any).clock) {
         scheduleTimeout(callback, 0);
     } else {
         scheduleMicrotask(callback);
@@ -140,9 +148,9 @@ function _scheduleCallback(callback: () => void): void {
  * @ignore
  * Executes the given pending continuation, tracking (and bounding) how many consecutive synchronous
  * continuations have been executed. Once the configured maximum ({@link setMaxSyncPromiseChainDepth})
- * has been reached, the continuation is instead deferred via a microtask (or a 0ms timeout when Sinon
- * fake timers are enabled) so the call stack can unwind; the depth is naturally back at zero by the
- * time that deferred continuation actually runs.
+ * has been reached, the continuation is instead deferred via a microtask (or a 0ms timeout when fake
+ * timers are detected, see {@link _scheduleCallback}) so the call stack can unwind; the depth is
+ * naturally back at zero by the time that deferred continuation actually runs.
  * @param fn - The pending continuation to execute
  */
 function _runPendingItem(fn: PromisePendingFn): void {

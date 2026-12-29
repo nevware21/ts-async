@@ -45,8 +45,8 @@ export const setDefaultIdleTimeout = (/*#__PURE__*/_pureAssign(setDefaultIdlePro
 /**
  * Creates an idle Promise instance that when resolved or rejected will execute its pending chained operations
  * __asynchronously__ using the `requestIdleCallback` API (if available) with the optional provided timeout value to
- * schedule when the chained items will be executed. When `requestIdleCallback` is not available this becomes the same as
- * `createAsyncPromise` which uses `setTimeout` to schedule executions.
+ * schedule when the chained items will be executed. When `requestIdleCallback` is not available they are executed from a
+ * timer instead (see `scheduleIdleCallback` of `@nevware21/ts-utils`).
  * @group Idle
  * @group Promise
  * @param executor - The function to be executed during the creation of the promise. Any errors thrown in the executor will
