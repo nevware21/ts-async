@@ -21,7 +21,7 @@ Provided implementations:
 The primary helpers are
 - `createPromise` - Uses the current promise implementation set via `setCreatePromiseImpl` (defaults to createNativePromise)
 - `createNativePromise` - This is a wrapper around the runtime `Promise` class that adds a `status` property, so this is effectivly the same as `new Promise(...)` but as a non-namespaced function it can be heavily minified to something like `a(...)`
-- `createAsyncPromise` - Implements the `Promise` contract and uses timeouts (defaults to 0ms, but can also be provided) to process any chained promises (of any type)
+- `createAsyncPromise` - Implements the `Promise` contract and uses a microtask (or a timer, when a timeout above zero is provided) to process any chained promises (of any type)
 - `createSyncPromise` - Also implements the `Promise` contract but will immediately execute any chained promises at the point of the original promise getting resolved or rejected, or if already resolved, rejected then at the point of registering the `then`, `catch` or `finally`
 - `createIdlePromise` - Implements the `Promise` contract and will process any chained promises using the available `requestIdleCallback` (with no timeout by default - but can also be changes by `setDetaultIdlePromiseTimeout`). And when `requestIdleCallback` is not supported this will default to using a timeout via the [`scheduleIdleCallback` from `@nevware21/ts-utils`](https://nevware21.github.io/ts-utils/typedoc/functions/scheduleIdleCallback.html)
 - `doAwait` - Helper which handles `await` "handling" via callback functions to avoid the TypeScript boilerplate code that is added for multiple branches. Has 3 callback options for `resolved`, `rejected` and `finally` cases all are optional.
@@ -38,34 +38,52 @@ The provided polyfill wrapper is build around the `asynchronous` promise impleme
 
 **Where:** [`setDisableFakeTimersDetection`](https://nevware21.github.io/ts-async/typedoc/functions/setDisableFakeTimersDetection.html) (`lib/src/promise/itemProcessor.ts`), exported from the package root since `0.7.0`.
 
-Internally, whenever this library needs to defer work to the next tick (eg. the [`setMaxSyncPromiseChainDepth`](https://nevware21.github.io/ts-async/typedoc/functions/setMaxSyncPromiseChainDepth.html) synchronous-chain guard forcing a "hop", or the async/timeout item processors scheduling their queued continuations) it normally uses a real microtask (`scheduleMicrotask`). As an affordance for unit tests that install Sinon-style fake timers, it detects a patched global `setTimeout` that exposes a `.clock` property and, when found, uses a `0ms` timer (`scheduleTimeout(fn, 0)`) instead of a microtask -- because queued microtasks are not advanced by fake-clock `tick()` calls, only real timers are.
+Internally, this library uses a microtask (`scheduleMicrotask` of `@nevware21/ts-utils`) to run the callbacks of `createAsyncPromise` without a timeout above zero, and the callbacks of a synchronous chain that the [`setMaxSyncPromiseChainDepth`](https://nevware21.github.io/ts-async/typedoc/functions/setMaxSyncPromiseChainDepth.html) guard defers ("deferred work" below). `createAsyncPromise` with a timeout above zero always uses a timer, and `createIdlePromise` uses `requestIdleCallback`, or a timer when the runtime doesn't have it, so the detection doesn't change them.
 
-This detection is a simple fingerprint (`(setTimeout as any).clock`) and is always active by default: **any** code that happens to patch the global `setTimeout` and also add a `.clock` property to it -- not necessarily Sinon -- will be treated the same way and will change this library's internal scheduling to use fake-timer-compatible `0ms` timeouts instead of microtasks.
+As an affordance for unit tests, it can instead detect Sinon-style fake timers and use a `0ms` timer (`scheduleTimeout(fn, 0)`), so ticking the fake clock runs the work. This detection is a simple fingerprint (`(setTimeout as any).clock`), so it treats **any** code that patches the global `setTimeout` and also adds a `.clock` property to it -- not necessarily Sinon -- the same way. As only tests need it, it is off by default (`0.7.0` had it on by default).
 
-`setDisableFakeTimersDetection(disable?: boolean): void` lets a consumer opt out of this fingerprinting:
+`setDisableFakeTimersDetection(disable?: boolean): void` turns the detection on or off:
 
 | Call | Effect |
 |------|--------|
-| `setDisableFakeTimersDetection(true)` | Disables the check -- the library always behaves as though fake timers are **not** present and always uses real microtask scheduling to defer work, even if a patched `setTimeout.clock` is present. |
-| `setDisableFakeTimersDetection(false)` | Explicitly (re-)enables the check (same as the default). |
-| `setDisableFakeTimersDetection()` / `setDisableFakeTimersDetection(undefined)` | Restores the default (detection enabled). |
-| Any other value | Coerced to a boolean via `!!value`, so e.g. `setDisableFakeTimersDetection(1)` behaves the same as passing `true`. |
+| `setDisableFakeTimersDetection(false)` | Enables the check -- while fake timers are active, deferred work uses a `0ms` timer instead of a microtask. |
+| `setDisableFakeTimersDetection(true)` | Disables the check (same as the default) -- deferred work always uses a microtask, even if a patched `setTimeout.clock` is present. |
+| `setDisableFakeTimersDetection()` / `setDisableFakeTimersDetection(undefined)` | Restores the default (detection disabled). |
+| Any other value | The same as `true` when it is truthy and `false` when it is falsy, so e.g. `setDisableFakeTimersDetection(1)` behaves the same as passing `true`. |
+
+**Testing with fake timers:**
+- A test that uses fake timers must call `setBypassLazyCache(true)` (from `@nevware21/ts-utils`), as ts-utils otherwise keeps the `queueMicrotask` which it used first. If that was a faked one, deferred work that is scheduled after its clock is restored never runs.
+- When the fake timers include `queueMicrotask` (as those of Sinon 19 and later do by default), `tick()` runs the deferred work, so the test only needs the detection when:
+  - It expects each step of a promise chain to wait for its own `0ms` timer, as one `tick()` can otherwise run the whole chain.
+  - A callback runs the clock itself (eg. it calls `tick()`). Sinon then runs the faked microtasks that it is already running again, including this callback, which can repeat until the memory runs out.
+- When more than about 1000 faked microtasks run without the clock moving on (eg. one `tick()` runs a long promise chain), Sinon throws an error ("assuming an infinite loop"). Raise the `loopLimit` option of `sinon.useFakeTimers()` for such a test. The detection also avoids this error for `tick()`, but each step of a chain then waits for its own timer, so the same `tick()` can leave the chain unfinished.
+- When they don't include it (as those of Sinon 18 and earlier by default, and of every version in a web worker, where Sinon can't fake it), the deferred work uses a real microtask, which `tick()`/`next()` calls don't run -- only draining the real microtask queue (eg. `await`ing a native `Promise`) does. Enable the detection when the test relies on the clock to run it.
+- When a test ends without ticking the clock, the work that still waits for it never runs. This affects a promise that uses a timer (eg. `createAsyncPromise` with a timeout above zero), and deferred work when the detection is enabled or the fake timers include `queueMicrotask`.
 
 **Side effects:**
 - This is global, process/runtime-wide mutable state (a module-level flag), not scoped to a single Promise, chain, or scheduler -- calling it affects **all** subsequent deferred scheduling across the entire library until it is called again.
 - It takes effect immediately for any future deferral decision; it does not retroactively change already-scheduled callbacks.
-- If your own test suite legitimately relies on this library's fake-timer-aware scheduling (eg. advancing a Sinon clock to drive queued continuations), disabling detection will cause those queued continuations to instead wait on a real microtask, which fake clock `tick()`/`next()` calls will **not** flush -- only draining the real microtask queue (eg. `await`ing a native `Promise`) will. Conversely, if you never install fake timers, calling this has no observable effect.
-- It is safe to call from application startup code (outside of tests) if you want to unconditionally opt out of the fingerprinting check described above; there is no cleanup required beyond calling it again (or with `undefined`) to change the behavior.
+- If nothing patches `setTimeout` to expose a `.clock` property, calling this has no observable effect.
 
 ```ts
-import { setDisableFakeTimersDetection } from "@nevware21/ts-async";
+import * as sinon from "sinon";
+import { setBypassLazyCache } from "@nevware21/ts-utils";
+import { createAsyncPromise, setDisableFakeTimersDetection } from "@nevware21/ts-async";
 
-// Opt out of the setTimeout.clock fingerprint -- deferred continuations always use a
-// real microtask, regardless of any patched setTimeout global.
-setDisableFakeTimersDetection(true);
+// Use the current global functions instead of the cached ones
+setBypassLazyCache(true);
 
-// Restore the default (fingerprinting / fake timer detection enabled)
+// Only needed in the cases above, eg. when the fake timers don't include queueMicrotask (Sinon 18 and earlier)
+setDisableFakeTimersDetection(false);
+
+const clock = sinon.useFakeTimers();
+createAsyncPromise<number>((resolve) => resolve(42)).then((value) => console.log(value));
+clock.tick(1);      // Logs 42
+
+// Restore the defaults
+clock.restore();
 setDisableFakeTimersDetection();
+setBypassLazyCache(false);
 ```
 
 ## Documentation
