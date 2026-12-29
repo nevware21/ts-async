@@ -8,10 +8,10 @@
 
 import { assert } from "@nevware21/tripwire";
 import { iterForOfAsync } from "../../../src/helpers/iterForOfAsync";
-import { CreateIteratorContext, arrSlice, createArrayIterator, createIterator, createRangeIterator, isPromiseLike, objKeys } from "@nevware21/ts-utils";
+import { CreateIteratorContext, arrSlice, createArrayIterator, createIterator, createRangeIterator, isFunction, isPromiseLike, objKeys } from "@nevware21/ts-utils";
 import { createTimeoutPromise } from "../../../src/promise/timeoutPromise";
 import { doAwait } from "../../../src/promise/await";
-import { createResolvedPromise } from "../../../src/promise/promise";
+import { createRejectedPromise, createResolvedPromise } from "../../../src/promise/promise";
 
 describe("Validate iterForOfAsync", () => {
     it ("null iter", () => {
@@ -590,8 +590,8 @@ describe("Validate iterForOfAsync", () => {
         assert.equal(cnt, 2, "2 iterations should have occurred");
         assert.equal(values[0], 0);
         assert.equal(values[1], 1);
-        assert.equal(done, false, "Done should be false");
-        assert.equal(thrown, true, "Thrown should be true");
+        assert.equal(done, true, "Done should be true, as the return() of the iterator closes it");
+        assert.equal(thrown, false, "Thrown should be false, as the throw() of the iterator isn't called");
     });
 
     it("ASynchronous with error using await", async () => {
@@ -728,8 +728,8 @@ describe("Validate iterForOfAsync", () => {
         assert.equal(values[3], 2);
         assert.equal(values[4], 3);
         assert.equal(values[5], 5);
-        assert.equal(done, false, "Done should be false");
-        assert.equal(thrown, true, "Thrown should be true");
+        assert.equal(done, true, "Done should be true, as the return() of the iterator closes it");
+        assert.equal(thrown, false, "Thrown should be false, as the throw() of the iterator isn't called");
     });
 
     it("ASynchronous with return fn iterator using await", async () => {
@@ -887,17 +887,21 @@ describe("Validate iterForOfAsync", () => {
         assert.equal(calls, items.length, "Expected every item to be processed");
     });
 
-    it("rejects with the reason of a thenable whose then() doesn't return a promise that the callback returns, after passing it to the throw() of the iterator", async () => {
+    it("rejects with the reason of a thenable whose then() doesn't return a promise that the callback returns, after calling the return() of the iterator", async () => {
         let values: number[] = [];
-        let thrown: any[] = [];
+        let events: string[] = [];
         let error = new Error("rejected");
         let ctx: CreateIteratorContext<number> = {
             n: function() {
                 ctx.v = values.length;
                 return false;
             },
+            r: function (value) {
+                events.push("return");
+                return value;
+            },
             t: function (value) {
-                thrown.push(value);
+                events.push("throw");
                 return value;
             }
         };
@@ -921,7 +925,7 @@ describe("Validate iterForOfAsync", () => {
 
         assert.equal(reason, error, "Expected the reason of the thenable");
         assert.deepEqual(values, [ 0, 1, 2 ], "Expected the iteration to stop at the rejected thenable");
-        assert.equal(thrown.length, 1, "Expected the error to be passed to the throw() of the iterator once");
+        assert.deepEqual(events, [ "return" ], "Expected the return() of the iterator to be called once, and its throw() not to be called");
     });
 
     it("doesn't call the return() of the iterator while it waits for a promise that the callback returns", async () => {
@@ -1029,5 +1033,416 @@ describe("Validate iterForOfAsync", () => {
         } finally {
             delete proto.then;
         }
+    });
+
+    describe("closes the iterator as for await does", () => {
+        type IterStep = IteratorResult<number> | Error | (() => any);
+
+        /**
+         * Creates an iterator that logs the calls of its functions, which is async unless its steps are functions that return a result
+         * @param events - The log to add each call to
+         * @param steps - What each call of next() gives: a result, an error that it rejects with, or a function to call
+         * @param returnFn - The return() function of the iterator
+         */
+        function _createIter(events: string[], steps: IterStep[], returnFn: () => any): any {
+            let idx = 0;
+            let theIter: any = {
+                next: () => {
+                    let step = steps[idx++];
+                    events.push("next");
+
+                    return step instanceof Error ? createRejectedPromise(step) : (isFunction(step) ? step() : createResolvedPromise(step));
+                },
+                return: function (this: any) {
+                    // Logs a call with an argument (also undefined), or without the iterator as this, which a native generator needs
+                    events.push("return(" + (arguments.length ? arguments.length + " arguments" : "") + ")" + (this === theIter ? "" : " without the iterator as this"));
+                    return returnFn();
+                },
+                throw: () => {
+                    events.push("throw");
+                    return createResolvedPromise({ value: undefined, done: true });
+                }
+            };
+
+            return theIter;
+        }
+
+        /**
+         * Waits for the iteration to reject, node/iterForOfAsync.test.ts checks that no other promise rejects
+         * @param startFn - Starts the iteration
+         * @returns The reason that it rejected with
+         */
+        async function _getReason(startFn: () => any): Promise<any> {
+            let result: any;
+            let reason: any;
+            try {
+                result = startFn();
+            } catch (e) {
+                assert.fail("Expected a rejected promise, but the function threw " + e);
+            }
+
+            try {
+                await result;
+            } catch (e) {
+                reason = { e: e };
+            }
+
+            assert.ok(reason, "Expected the promise to be rejected");
+
+            return reason.e;
+        }
+
+        function _getThrown(startFn: () => any): any {
+            let thrown: any;
+            try {
+                startFn();
+            } catch (e) {
+                thrown = { e: e };
+            }
+
+            assert.ok(thrown, "Expected the error to be thrown synchronously");
+
+            return thrown.e;
+        }
+
+        const theValue: IteratorResult<number> = { value: 1, done: false };
+        const cbError = new Error("callback failed");
+        const iterError = new Error("iterator failed");
+        const closeError = new Error("return() failed");
+        const closed = () => createResolvedPromise({ value: undefined as any, done: true });
+        const failingReturnFns: Array<() => any> = [
+            () => {
+                throw closeError;
+            },
+            () => createRejectedPromise(closeError),
+            () => createTimeoutPromise(1, false, closeError)
+        ];
+
+        it("throws the error of a sync generator that fails, as it is", () => {
+            let events: string[] = [];
+            let thrown = _getThrown(() => iterForOfAsync((function* () {
+                try {
+                    yield 1;
+                    throw iterError;
+                } finally {
+                    events.push("finally");
+                }
+            })(), (value) => {
+                events.push("callback " + value);
+            }));
+
+            assert.strictEqual(thrown, iterError, "Expected the error of the generator");
+            assert.deepEqual(events, [ "callback 1", "finally" ]);
+        });
+
+        it("throws the error of a sync callback as it is, after closing a sync generator", () => {
+            let events: string[] = [];
+            let thrown = _getThrown(() => iterForOfAsync((function* () {
+                try {
+                    yield 1;
+                    events.push("resumed");
+                    yield 2;
+                } finally {
+                    events.push("finally");
+                }
+            })(), () => {
+                throw cbError;
+            }));
+
+            assert.strictEqual(thrown, cbError, "Expected the error of the callback");
+            assert.deepEqual(events, [ "finally" ]);
+        });
+
+        it("throws the error of a sync callback when closing a sync generator fails too", () => {
+            let events: string[] = [];
+            let thrown = _getThrown(() => iterForOfAsync((function* () {
+                try {
+                    yield 1;
+                } finally {
+                    events.push("finally");
+                    // eslint-disable-next-line no-unsafe-finally
+                    throw closeError;
+                }
+            })(), () => {
+                throw cbError;
+            }));
+
+            assert.strictEqual(thrown, cbError, "Expected the error of the callback");
+            assert.deepEqual(events, [ "finally" ], "Expected the generator to be closed");
+        });
+
+        it("throws the error of closing a sync generator when the callback stops the iteration", () => {
+            let thrown = _getThrown(() => iterForOfAsync((function* () {
+                try {
+                    yield 1;
+                } finally {
+                    // eslint-disable-next-line no-unsafe-finally
+                    throw closeError;
+                }
+            })(), () => -1));
+
+            assert.strictEqual(thrown, closeError, "Expected the error of the generator");
+        });
+
+        it("rejects with the error of an async generator that fails", async () => {
+            let events: string[] = [];
+            let reason = await _getReason(() => iterForOfAsync((async function* () {
+                try {
+                    yield 1;
+                    throw iterError;
+                } finally {
+                    events.push("finally");
+                }
+            })(), (value) => {
+                events.push("callback " + value);
+            }));
+
+            assert.strictEqual(reason, iterError, "Expected the error of the generator");
+            assert.deepEqual(events, [ "callback 1", "finally" ]);
+        });
+
+        it("closes an async generator that catches the errors around its yield", async () => {
+            let events: string[] = [];
+            let create = async function* () {
+                try {
+                    try {
+                        yield 1;
+                    } catch (e) {
+                        events.push("caught");
+                    }
+
+                    yield 2;
+                } finally {
+                    events.push("finally");
+                }
+            };
+
+            assert.strictEqual(await _getReason(() => iterForOfAsync(create(), () => {
+                throw cbError;
+            })), cbError, "Expected the error that the callback throws");
+            assert.deepEqual(events, [ "finally" ], "Expected the generator to be closed, without the error being thrown at its yield");
+
+            events = [];
+            assert.strictEqual(await _getReason(() => iterForOfAsync(create(), () => {
+                return createRejectedPromise(cbError);
+            })), cbError, "Expected the reason of the promise that the callback returns");
+            assert.deepEqual(events, [ "finally" ], "Expected the generator to be closed, without the error being thrown at its yield");
+        });
+
+        it("waits for an async generator to close, before it rejects with the error of the callback", async () => {
+            let events: string[] = [];
+            let reason = await _getReason(() => iterForOfAsync((async function* () {
+                try {
+                    yield 1;
+                } finally {
+                    await createTimeoutPromise(5, true);
+                    events.push("finally");
+                }
+            })(), () => {
+                throw cbError;
+            }));
+
+            events.push("rejected");
+            assert.strictEqual(reason, cbError, "Expected the error of the callback");
+            assert.deepEqual(events, [ "finally", "rejected" ]);
+        });
+
+        it("waits for an async generator to close, before it resolves when the callback stops the iteration", async () => {
+            let events: string[] = [];
+            let result = await iterForOfAsync((async function* () {
+                try {
+                    yield 1;
+                } finally {
+                    await createTimeoutPromise(5, true);
+                    events.push("finally");
+                }
+            })(), () => -1);
+
+            events.push("resolved");
+            assert.equal(result, -1, "Expected the value that stopped the iteration");
+            assert.deepEqual(events, [ "finally", "resolved" ]);
+        });
+
+        it("calls only return(), once and without an argument, when the callback fails", async () => {
+            let callbacks: Array<() => any> = [
+                () => {
+                    throw cbError;
+                },
+                () => createRejectedPromise(cbError),
+                () => createTimeoutPromise(1, false, cbError)
+            ];
+
+            for (let lp = 0; lp < callbacks.length; lp++) {
+                let events: string[] = [];
+
+                assert.strictEqual(await _getReason(() => iterForOfAsync(_createIter(events, [ theValue, theValue ], closed), callbacks[lp])), cbError, "Expected the error of callback " + lp);
+                assert.deepEqual(events, [ "next", "return()" ], "Unexpected calls for callback " + lp);
+            }
+        });
+
+        it("calls the return() once, without an argument, when the callback stops the iteration", async () => {
+            let events: string[] = [];
+
+            assert.equal(await iterForOfAsync(_createIter(events, [ theValue, theValue ], closed), () => -1), -1);
+            assert.deepEqual(events, [ "next", "return()" ]);
+
+            events = [];
+            assert.equal(await iterForOfAsync(_createIter(events, [ theValue, theValue ], closed), () => createTimeoutPromise(1, true, -1)), -1);
+            assert.deepEqual(events, [ "next", "return()" ]);
+        });
+
+        it("rejects with the error of the callback when the return() fails too", async () => {
+            for (let lp = 0; lp < failingReturnFns.length; lp++) {
+                let events: string[] = [];
+
+                assert.strictEqual(await _getReason(() => iterForOfAsync(_createIter(events, [ theValue ], failingReturnFns[lp]), () => {
+                    throw cbError;
+                })), cbError, "Expected the error of the callback with return() " + lp);
+                assert.deepEqual(events, [ "next", "return()" ], "Unexpected calls with return() " + lp);
+            }
+        });
+
+        it("rejects with the error of the return() when the callback stops the iteration", async () => {
+            for (let lp = 0; lp < failingReturnFns.length; lp++) {
+                let events: string[] = [];
+
+                assert.strictEqual(await _getReason(() => iterForOfAsync(_createIter(events, [ theValue ], failingReturnFns[lp]), () => -1)), closeError, "Expected the error of return() " + lp);
+                assert.deepEqual(events, [ "next", "return()" ], "Expected return() " + lp + " to be called once");
+            }
+        });
+
+        it("doesn't close an iterator that fails itself", async () => {
+            let steps: { [name: string]: IterStep } = {
+                "next() rejects": iterError,
+                "next() throws": () => {
+                    throw iterError;
+                },
+                "reading done throws": () => createResolvedPromise({
+                    get done(): boolean {
+                        throw iterError;
+                    },
+                    value: 1
+                }),
+                "reading value throws": () => createResolvedPromise({
+                    done: false,
+                    get value(): number {
+                        throw iterError;
+                    }
+                })
+            };
+
+            let names = objKeys(steps);
+            for (let lp = 0; lp < names.length; lp++) {
+                let name = names[lp];
+                let events: string[] = [];
+                let values: number[] = [];
+
+                assert.strictEqual(await _getReason(() => iterForOfAsync(_createIter(events, [ theValue, steps[name] ], closed), (value) => {
+                    values.push(value);
+                })), iterError, "Expected the error of the iterator when " + name);
+                assert.deepEqual(events, [ "next", "next" ], "Expected neither return() nor throw() to be called when " + name);
+                assert.deepEqual(values, [ 1 ], "Expected only the first value when " + name);
+            }
+        });
+
+        it("doesn't close a sync iterator that fails itself", () => {
+            let steps: { [name: string]: () => any } = {
+                "next() throws": () => {
+                    throw iterError;
+                },
+                "reading done throws": () => ({
+                    get done(): boolean {
+                        throw iterError;
+                    },
+                    value: 1
+                }),
+                "reading value throws": () => ({
+                    done: false,
+                    get value(): number {
+                        throw iterError;
+                    }
+                })
+            };
+
+            let names = objKeys(steps);
+            for (let lp = 0; lp < names.length; lp++) {
+                let name = names[lp];
+                let events: string[] = [];
+                let values: number[] = [];
+
+                // The first result is given synchronously, so the callback is called with it before the iterator fails
+                assert.strictEqual(_getThrown(() => iterForOfAsync(_createIter(events, [ () => theValue, steps[name] ], closed), (value) => {
+                    values.push(value);
+                })), iterError, "Expected the error of the iterator when " + name);
+                assert.deepEqual(events, [ "next", "next" ], "Expected neither return() nor throw() to be called when " + name);
+                assert.deepEqual(values, [ 1 ], "Expected only the first value when " + name);
+            }
+        });
+
+        it("doesn't close an iterator that completes", async () => {
+            let events: string[] = [];
+
+            assert.equal(await iterForOfAsync(_createIter(events, [ theValue, { value: undefined, done: true } ], closed), () => {}), undefined);
+            assert.deepEqual(events, [ "next", "next" ]);
+        });
+
+        it("rejects with the error of a sync callback when the return() of a sync iterator returns a promise", async () => {
+            let events: string[] = [];
+            let result = _getReason(() => iterForOfAsync({
+                next: () => theValue,
+                return: () => createTimeoutPromise(1, true).then(() => {
+                    events.push("closed");
+                })
+            } as any, () => {
+                throw cbError;
+            }));
+
+            assert.strictEqual(await result, cbError, "Expected the error of the callback");
+            assert.deepEqual(events, [ "closed" ], "Expected it to wait for the promise of return()");
+        });
+
+        it("returns the value that stops the iteration synchronously, after closing a sync iterator once", () => {
+            let events: string[] = [];
+            let result = iterForOfAsync(_createIter(events, [ () => theValue ], () => ({ value: undefined, done: true })), () => -1);
+
+            assert.equal(isPromiseLike(result), false, "Expected no promise, as neither the iterator nor the callback returned one");
+            assert.equal(result, -1, "Expected the value that stopped the iteration");
+            assert.deepEqual(events, [ "next", "return()" ]);
+        });
+
+        it("waits for the promise that the return() of a sync iterator returns when a sync callback stops the iteration", async () => {
+            let events: string[] = [];
+            let result = iterForOfAsync(_createIter(events, [ () => theValue ], () => createTimeoutPromise(1, true).then(() => {
+                events.push("closed");
+            })), () => -1);
+
+            assert.equal(isPromiseLike(result), true, "Expected a promise, as the return() of the iterator returns one");
+            assert.equal(await result, -1, "Expected the value that stopped the iteration");
+            assert.deepEqual(events, [ "next", "return()", "closed" ], "Expected it to wait for the promise of return()");
+
+            events = [];
+            assert.strictEqual(await _getReason(() => iterForOfAsync(_createIter(events, [ () => theValue ], () => createTimeoutPromise(1, false, closeError)), () => -1)), closeError, "Expected the reason of the promise of return()");
+            assert.deepEqual(events, [ "next", "return()" ]);
+        });
+
+        it("reads the return property once, and only uses an error from reading it when the callback stops the iteration", () => {
+            let reads = 0;
+            let theIter: any = {
+                next: () => theValue,
+                get return(): any {
+                    reads++;
+                    throw closeError;
+                }
+            };
+
+            assert.strictEqual(_getThrown(() => iterForOfAsync(theIter, () => {
+                throw cbError;
+            })), cbError, "Expected the error of the callback");
+            assert.equal(reads, 1, "Expected the return property to be read once when the callback fails");
+
+            reads = 0;
+            assert.strictEqual(_getThrown(() => iterForOfAsync(theIter, () => -1)), closeError, "Expected the error from reading the return property");
+            assert.equal(reads, 1, "Expected the return property to be read once when the callback stops the iteration");
+        });
     });
 });
