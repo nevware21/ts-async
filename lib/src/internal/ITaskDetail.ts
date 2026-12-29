@@ -37,6 +37,11 @@ export interface ITaskDetail {
     st?: number;
 
     /**
+     * Whether the executor of the task's promise has been called, which then removes the task once it has finished
+     */
+    ex?: boolean;
+
+    /**
      * The optional timeout value for this task
      */
     to?: number;
