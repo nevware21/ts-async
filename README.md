@@ -91,6 +91,31 @@ All implementations will "emit/dispatch" the unhandled promise rejections event 
 
 The package provides a simple polyfill wrapper which is built around the `asynchronous` promise implementation which is tested and validated against the standard native (`Promise()`) implementations for node, browser and web-worker to ensure compatibility.
 
+To use it on a runtime without a `Promise` class (e.g. IE), load one of the polyfill bundles before any code that uses `Promise`. It adds `PolyPromise` as the global `Promise` class, or when there already is one, only its missing `all`, `allSettled`, `resolve` and `reject` functions.
+
+This needs a version after v0.7.0, whose polyfill bundles throw an error on a runtime without a `Promise` class.
+
+With a bundler, import it first in the entry file of your app:
+
+```js
+import "@nevware21/ts-async/bundle/es5/ts-polyfills-async.js";
+```
+
+If your bundler splits the app into several chunks, a shared chunk can run before the entry file, so load the polyfill with its own script tag instead.
+
+Without a bundler, load it with a script tag before your other scripts:
+
+```html
+<script src="https://cdn.jsdelivr.net/npm/@nevware21/ts-async/bundle/es5/ts-polyfills-async.min.js"></script>
+```
+
+In production, use a fixed version in the URL (`@nevware21/ts-async@<version>/...`), as this one always loads the latest release.
+
+If your app also uses this package, load the polyfill before it. The polyfill bundle has its own copy of the promise implementation, so using both can duplicate it:
+
+- For ES5 runtimes (e.g. IE) keep the default (ES5) build. It works without a `Promise` class, so you only need the polyfill when other code uses the global `Promise`.
+- If all your runtimes can run ES2015 code, use the [ES2015 build](#using-the-es2015-build). You then only need the polyfill in the rare case that a runtime has no `Promise` class, or when other code uses one of the functions it adds (e.g. `allSettled`). A bundle with the polyfill that only uses `createPromise` is then ~18 KB instead of ~29 KB. Helpers that include the implementation themselves (e.g. `doAwait`) save much less.
+
 ## Language ECMAScript Support
 
 ### ES5
