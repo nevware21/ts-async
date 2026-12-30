@@ -13,7 +13,10 @@
             "url": "https://www.buymeacoffee.com/nevware21"
         }
     ],
-    "sideEffects": false,
+    "sideEffects": [
+        "./bundle/es5/ts-polyfills-async.js",
+        "./bundle/es5/ts-polyfills-async.min.js"
+    ],
     "license": "MIT",
     "author": {
         "name": "NevWare21 Solutions LLC",
