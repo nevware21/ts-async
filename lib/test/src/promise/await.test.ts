@@ -809,11 +809,75 @@ describe("Validate doAwait", () => {
             finallyCalled = true;
         });
 
-        assert.ok(result === thenable, "Expected the value as it is");
         assert.equal(reads, 1, "Expected the then property to be read once, by doFinally");
         assert.equal(finallyCalled, false, "Expected finallyFn not to be called before the thenable has resolved");
-        await createTimeoutPromise(10, true);
+        assert.equal(await result, 42, "Expected the promise of doFinally, with the value of the thenable");
         assert.equal(finallyCalled, true, "Expected finallyFn to be called");
+        assert.equal(reads, 1, "Expected the then property not to be read again");
+    });
+
+    it("returns a promise that settles once the finallyFn has finished, including a promise that it returns, as finally() does", async () => {
+        let error = new Error("rejected");
+        let syncThenable = { then: (resolve: (value: number) => void) => resolve(1) } as PromiseLike<number>;
+        let calls: any[] = [];
+        let finallyFn = () => {
+            calls.push("finally start");
+            return createTimeoutPromise(5, true).then(() => {
+                calls.push("finally end");
+            });
+        };
+        let getResult = async (value: any, resolveFn: (value: any) => any, rejectFn?: (reason: any) => any) => {
+            calls = [];
+            try {
+                calls.push(await doAwait(value, resolveFn, rejectFn, finallyFn));
+            } catch (e) {
+                calls.push(e);
+            }
+
+            return calls;
+        };
+        let addOne = (value: number) => value + 1;
+
+        assert.deepEqual(await getResult(createResolvedPromise(1), addOne), [ "finally start", "finally end", 2 ], "Expected the result of the resolve function last");
+        assert.deepEqual(await getResult(syncThenable, addOne), [ "finally start", "finally end", 2 ], "Expected the same for a thenable");
+        assert.deepEqual(await getResult(1, (value) => createResolvedPromise(value + 1)), [ "finally start", "finally end", 2 ], "Expected the same for a promise that the resolve function returns");
+        assert.deepEqual(await getResult(createRejectedPromise(error), addOne), [ "finally start", "finally end", error ], "Expected the reason last");
+        assert.deepEqual(await getResult(createRejectedPromise(error), addOne, () => "handled"), [ "finally start", "finally end", "handled" ], "Expected the result of the reject function last");
+    });
+
+    it("rejects with an error that the finallyFn throws, or the reason of a promise that it returns, as finally() does", async () => {
+        let error = new Error("finally");
+        let getReason = async (value: any, finallyFn: () => any) => {
+            try {
+                await doAwait(value, () => "resolved", undefined, finallyFn);
+            } catch (e) {
+                return e;
+            }
+
+            assert.fail("Expected the promise to be rejected");
+        };
+        let throws = () => {
+            throw error;
+        };
+
+        assert.equal(await getReason(createResolvedPromise(1), throws), error, "Expected the error of the finallyFn");
+        assert.equal(await getReason(createResolvedPromise(1), () => createRejectedPromise(error)), error, "Expected the reason of its promise");
+        assert.equal(await getReason(createRejectedPromise(new Error("rejected")), throws), error, "Expected it instead of the original reason");
+    });
+
+    it("returns a value that isn't a promise as it is, after calling the finallyFn, without waiting for a promise that it returns", () => {
+        let finallyCalled = 0;
+        let result = doAwait(1, (value) => value + 1, undefined, () => {
+            finallyCalled++;
+            return createTimeoutPromise(1, true) as any;
+        });
+
+        assert.equal(result, 2, "Expected the result of the resolve function");
+        assert.equal(finallyCalled, 1, "Expected the finallyFn to be called before it returns");
+        assert.equal(doAwait(1, null, null, () => {
+            finallyCalled++;
+        }), 1, "Expected the value");
+        assert.equal(finallyCalled, 2, "Expected the finallyFn to be called without another callback");
     });
 
     it("waits for a promise of another library that has then() and catch() but no finally() with its own then(), returning its promise", async () => {
