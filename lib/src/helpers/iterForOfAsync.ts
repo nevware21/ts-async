@@ -12,7 +12,7 @@ import { doWhileAsync } from "./doWhileAsync";
 import { IWhileState } from "../interfaces/IWhileState";
 import { DONE, RETURN, VALUE } from "../internal/constants";
 import { doAwait } from "../promise/await";
-import { _getAwaitPromise } from "../promise/base";
+import { _getAwaitPromise } from "../promise/follow";
 
 let _iterSymbol: ICachedValue<symbol>;
 let _iterAsyncSymbol: ICachedValue<symbol>;

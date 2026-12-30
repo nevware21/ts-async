@@ -30,6 +30,7 @@ import { _debugLog } from "./debug";
 const NODE_UNHANDLED_REJECTION = "unhandledRejection";
 // Not NODE_UNHANDLED_REJECTION.toLowerCase(), as a bundler keeps a call in every bundle, also in one that doesn't use it
 const UNHANDLED_REJECTION = "unhandledrejection";
+const CYCLE_DETECTED = ": chaining cycle detected";
 
 let _currentPromiseId: number[] = [];
 let _uniquePromiseId = 0;
@@ -116,16 +117,131 @@ function _createOnce(): (callback: (value: any) => void) => (value: any) => void
 /**
  * @ignore
  * @internal
- * Creates a sync promise, which _awaitItems uses to follow a thenable that the thenable of an item resolves with (and
- * _thenFollow to follow a thenable whose then() doesn't return a promise, or calls a callback before it returns or
- * while the properties of its result are read, which creates it after then() has returned, so none is created when
- * then() returns a promise and no callback is called before it returns or while its properties are read). It is never
- * the helper's implementation, as that may call the callbacks later (e.g. once its timeout has passed, or the runtime
- * is idle), after those of an item that settles later
+ * Follows a thenable, which the executor settles with (or calls the `then` function of). The `then()` of the result,
+ * which is called once, calls the handler for its eventual state synchronously, once it is settled (or later, at the
+ * maximum depth, see setMaxSyncPromiseChainDepth), and returns the promise of the result of that handler. This is a
+ * type, as the promise depends on the build (see _createFollower and _createPromiseFollower). A handler can follow
+ * another thenable that is already settled, and so on, so a function that is on the call stack while a handler runs
+ * uses stack for each of them
+ */
+export type _FollowerFn = (executor: PromiseExecutor<any>) => { then: (onFulfilled?: any, onRejected?: any) => any };
+
+/**
+ * @ignore
+ * @internal
+ * Creates a sync promise to follow a thenable with (see _FollowerFn), so the callbacks of the promise that its `then()`
+ * returns are also called synchronously. It is never the helper's implementation, as that may call the callbacks later
+ * (e.g. once its timeout has passed, or the runtime is idle), after those of an item that settles later
  * @param executor - The executor of the promise
  */
-function _createFollower<T>(executor: PromiseExecutor<T>): IPromise<T> {
+export function _createFollower<T>(executor: PromiseExecutor<T>): IPromise<T> {
     return _createPromise(_createFollower, syncItemProcessor, executor);
+}
+
+/**
+ * @ignore
+ * @internal
+ * Runs the executor of a promise without creating the promise: calls one of the callbacks, once and synchronously, when
+ * the promise would settle. When that is while the executor runs, the callback is called once the executor has returned,
+ * as by the `then()` of a sync promise. So it isn't called from within the `then()` of a thenable that the executor
+ * resolves with, which may still have to finish its own work, and neither that `then()` nor the executor is on the call
+ * stack while the callback runs.
+ * As for _createPromise, only the first call of the resolve or reject function is used, an error that is thrown before
+ * that rejects, and a thenable that it resolves with is followed (Promises/A+ 2.3) until it is rejected, or fulfilled
+ * with a value that isn't a thenable. A thenable that it is already following is a cycle, which rejects.
+ * Only the ES2015 build uses it, where a bundle that waits for a value would otherwise include _createPromise.
+ * @param executor - The executor to run
+ * @param onFulfilled - Called with the value once it is fulfilled, it must not throw
+ * @param onRejected - Called with the reason once it is rejected, it must not throw
+ * @param thePromise - The promise that the callbacks settle, if there is one. A thenable that resolves with it is also a
+ * cycle, as the promise would then wait for itself
+ */
+export function _runExecutor(executor: PromiseExecutor<any>, onFulfilled: (value: any) => void, onRejected: (reason: any) => void, thePromise?: any): void {
+    // The thenables that have been followed, to detect a cycle. As a thenable may keep the functions that it is called
+    // with, they are released once it is settled
+    let following: _IFollowing;
+    let hasReturned: boolean;
+    let settled: (() => void) | null;
+
+    function _settle(callback: (arg: any) => void, arg: any) {
+        following = null as any;
+        if (hasReturned) {
+            callback(arg);
+        } else {
+            settled = () => callback(arg);
+        }
+    }
+
+    function _reject(reason: any) {
+        _settle(onRejected, reason);
+    }
+
+    function _resolve(theValue: any) {
+        let thenFn: any;
+
+        try {
+            thenFn = _getThen(theValue);
+            if (thenFn) {
+                if (theValue === thePromise || (following && following.has(theValue))) {
+                    throwTypeError(STR_PROMISE + CYCLE_DETECTED);
+                }
+
+                if (following) {
+                    following.add(theValue);
+                } else {
+                    following = _createFollowing(theValue);
+                }
+            }
+        } catch (e) {
+            return _reject(e);
+        }
+
+        if (thenFn) {
+            _call(thenFn, theValue);
+        } else {
+            _settle(onFulfilled, theValue);
+        }
+    }
+
+    // Calls the executor, or the then() of a thenable, which take the same functions
+    function _call(theFn: any, thisArg?: any) {
+        let once = _createOnce();
+        let rejectFn = once(_reject);
+
+        try {
+            fnApply(theFn, thisArg, [ once(_resolve), rejectFn ]);
+        } catch (e) {
+            rejectFn(e);
+        }
+    }
+
+    _call(executor);
+    hasReturned = true;
+
+    settled && settled();
+
+    // Released, as a thenable may keep the functions that it is called with
+    settled = null;
+}
+
+/**
+ * @ignore
+ * @internal
+ * Follows a thenable that the thenable of an item resolves with, and calls one of the callbacks synchronously once it is
+ * settled, whichever implementation creates the helper's promise. The ES5 build uses a sync promise, as its bundles
+ * include _createPromise anyway, and the ES2015 build doesn't need a promise
+ * @param executor - Calls the `then` function of the thenable
+ * @param onFulfilled - Called with the value
+ * @param onRejected - Called with the reason
+ */
+function _followItem(executor: PromiseExecutor<any>, onFulfilled: (value: any) => void, onRejected: (reason: any) => void): void {
+    //#if ES_VERSION < 2015
+    return _createFollower(executor).then(onFulfilled, onRejected) as any;
+    //#else
+    // Source that isn't pre-processed has both blocks, and only uses the one above
+    // eslint-disable-next-line no-unreachable
+    _runExecutor(executor, onFulfilled, onRejected);
+    //#endif
 }
 
 /**
@@ -139,10 +255,10 @@ function _createFollower<T>(executor: PromiseExecutor<T>): IPromise<T> {
  *   than once.
  * - An error thrown when reading or calling the `then` of an item rejects that item, not the helper's promise, unless
  *   the item is a native promise, whose `then` the native helpers call directly.
- * - When an item resolves with another thenable, that one is followed by a new promise (see _createFollower), which
- *   also detects a cycle. As only the first call is used, the item is settled by the thenable that it resolved with,
- *   even when its `then()` then calls a callback again or throws. The value of a native promise is used as it is, as by
- *   the native helpers: it is only a thenable when it became one after the promise was fulfilled.
+ * - When an item resolves with another thenable, that one is followed (see _followItem), which also detects a cycle. As
+ *   only the first call is used, the item is settled by the thenable that it resolved with, even when its `then()` then
+ *   calls a callback again or throws. The value of a native promise is used as it is, as by the native helpers: it is
+ *   only a thenable when it became one after the promise was fulfilled.
  * - Any other value, including a primitive value whose prototype has a `then()` function, is fulfilled.
  * The callbacks of the items that settle while the input is being read (e.g. a value, or a settled promise of the
  * sync implementation) are called once all of it has been read, so an error while reading it (e.g. a generator that
@@ -200,13 +316,13 @@ function _awaitItems(input: any, reject: (reason: any) => void, onFulfilled: Ite
                         if (!valueThen || valueThen.v === false) {
                             resolveFn(value);
                         } else {
-                            _createFollower((resolve, reject) => {
+                            _followItem((resolve, reject) => {
                                 if (valueThen.v) {
                                     fnApply(valueThen.v, value, [ resolve, reject ]);
                                 } else {
                                     reject(valueThen.e);
                                 }
-                            }).then(resolveFn, rejectFn);
+                            }, resolveFn, rejectFn);
                         }
                     }), rejectOnce ]);
                 } else {
@@ -421,10 +537,10 @@ export function _createPromise<T>(newPromise: PromiseCreatorFn, processor: Promi
         let thenFinally: any = onFinally;
         let catchFinally: any = onFinally;
         if (isFunction(onFinally)) {
-            // As for the native finally(), the result of onFinally is waited for (see _getAwaitPromise), and a rejection
+            // As for the native finally(), the result of onFinally is waited for (see _getAwaitWith), and a rejection
             // or an error from it rejects the promise, before the value is passed on or the reason is thrown again
             let afterFinally = (onSettled: () => any) => {
-                let thePromise = _getAwaitPromise(onFinally());
+                let thePromise = _getAwaitWith(onFinally(), _createFollower);
                 return thePromise ? thePromise.t(onSettled) : onSettled();
             };
 
@@ -501,7 +617,7 @@ export function _createPromise<T>(newPromise: PromiseCreatorFn, processor: Promi
                         if (theValue === _thePromise || theValue === (_thePromise as any)[PROMISE_WRAPPER] ||
                                 (isFunction(thenFn = (theValue as any).then) && _following &&
                                 _following.has(theValue))) {
-                            throwTypeError(STR_PROMISE + ": chaining cycle detected");
+                            throwTypeError(STR_PROMISE + CYCLE_DETECTED);
                         }
                     } catch (e) {
                         // Promises/A+ 2.3.3.2: If retrieving "then" throws, reject with the thrown error, a cycle is
@@ -719,7 +835,7 @@ function _isPromise(value: any): boolean {
  * @ignore
  * @internal
  * Identifies whether the value has a catch() function, which with a then() function makes it a promise that is waited
- * for with its own then() (see _getAwaitPromise), such as the promise of another library, which may have no finally()
+ * for with its own then() (see _getAwaitWith), such as the promise of another library, which may have no finally()
  * (e.g. a jQuery Deferred, or a promise polyfill from before ES2018). Reading it may throw (e.g. a getter or a Proxy)
  * @param value - The value to check
  */
@@ -730,7 +846,7 @@ function _hasCatch(value: any): boolean {
 /**
  * @ignore
  * @internal
- * The promise that a value is waited for with (see _getAwaitPromise)
+ * The promise that a value is waited for with (see _getAwaitWith)
  */
 export interface _IAwaitPromise {
     /**
@@ -740,7 +856,7 @@ export interface _IAwaitPromise {
 
     /**
      * Calls the `then` function of the value with the callbacks, and returns the promise of their result (see
-     * _getAwaitPromise)
+     * _getAwaitWith)
      */
     t: (onFulfilled?: any, onRejected?: any) => any;
 }
@@ -762,7 +878,7 @@ function _isThenPromise(result: any): boolean {
 /**
  * @ignore
  * @internal
- * Calls the `then` function of a thenable that isn't a promise (see _getAwaitPromise) with the callbacks, and returns the
+ * Calls the `then` function of a thenable that isn't a promise (see _getAwaitWith) with the callbacks, and returns the
  * promise of their result, as `await` waits for it:
  * - Only the first call of either callback is used, as its then() may call them more than once, or call the other one
  *   while the first is running.
@@ -770,10 +886,10 @@ function _isThenPromise(result: any): boolean {
  *   and neither callback is called before it returns or while its properties are read, that promise is returned and no
  *   new promise is created: the callbacks call the handlers and return their result to it, or throw their error, as for
  *   the then() of a promise, so a promise that the thenable resolves with is passed to the handlers as it is.
- * - Otherwise a new sync promise is created once its then() has returned, which is settled with the value or reason of
- *   the first call (kept until then, when it was made before then() returned), or when neither is called before its
- *   then() throws, rejected with that error, as for `await`, and the result is the promise that the then() of the new
- *   sync promise returns for the handlers, which is settled with their result. This is the case when its then() returns
+ * - Otherwise a follower is created once its then() has returned (see _FollowerFn), which settles with the
+ *   value or reason of the first call (kept until then, when it was made before then() returned), or when neither is
+ *   called before its then() throws, rejects with that error, as for `await`, and the result is the new promise that it
+ *   returns for the handlers, which is settled with their result. This is the case when its then() returns
  *   undefined, itself or another thenable without catch() (e.g. the promise of a jQuery Deferred before 3.0, which
  *   doesn't catch an error that a callback throws), or calls a callback before it returns (or while the properties of
  *   its result are read). So in this case an error is never thrown to the thenable, the result of a handler is waited
@@ -783,8 +899,9 @@ function _isThenPromise(result: any): boolean {
  * @param thenFn - Its `then` function, which was read once
  * @param onFulfilled - The handler to call with the value of the thenable
  * @param onRejected - The handler to call with the reason of the thenable
+ * @param createFollower - Creates the follower, when a new promise is needed
  */
-function _thenFollow(value: any, thenFn: any, onFulfilled?: any, onRejected?: any): any {
+function _thenFollow(value: any, thenFn: any, onFulfilled: any, onRejected: any, createFollower: _FollowerFn): any {
     // The first call, as [ rejected, arg ] (or true, when the promise that its then() returned is the result, so the
     // callbacks, which the thenable may keep, keep neither that promise nor the argument of the call), set before it is
     // handled, so that a call from a handler (or any later call) is ignored
@@ -828,7 +945,7 @@ function _thenFollow(value: any, thenFn: any, onFulfilled?: any, onRejected?: an
     }
 
     // Otherwise a new promise is created, which is settled with the first call, whether it was made already or is later
-    return isOwn ? result : _createFollower((resolve, reject) => {
+    return isOwn ? result : createFollower((resolve, reject) => {
         settle = () => (called[0] ? reject : resolve)(called[1]);
         called && settle();
     }).then(onFulfilled, onRejected);
@@ -846,13 +963,14 @@ function _thenFollow(value: any, thenFn: any, onFulfilled?: any, onRejected?: an
  *   own type.
  * - For any other thenable (e.g. an object with only a then() function) only the first call of either callback is used,
  *   and the result is the promise that its then() returns, or when it doesn't return one (or throws, or calls a callback
- *   before it returns or while the properties of its result are read) the promise that the then() of a new sync promise
+ *   before it returns or while the properties of its result are read) a new promise that the `then()` of a follower
  *   returns for the callbacks (see _thenFollow).
  * - An error from reading `then` (e.g. a getter or a Proxy that throws) is handled as one that a then() throws, so it is
  *   passed to onRejected, as it rejects `await`.
  * @param value - The value to wait for
+ * @param createFollower - Creates the follower for a thenable whose then() doesn't return a promise
  */
-export function _getAwaitPromise(value: any): _IAwaitPromise | null {
+export function _getAwaitWith(value: any, createFollower: _FollowerFn): _IAwaitPromise | null {
     let theThen = safe(_getThen, [ value ]);
     let thenFn = theThen.v;
     let isPromise = thenFn && safe(() => _isNativePromise(value) || _hasCatch(value)).v;
@@ -863,7 +981,7 @@ export function _getAwaitPromise(value: any): _IAwaitPromise | null {
             fnCall(thenFn, value, onFulfilled, onRejected) :
             _thenFollow(value, thenFn || (() => {
                 throw theThen.e;
-            }), onFulfilled, onRejected)
+            }), onFulfilled, onRejected, createFollower)
     } : null;
 }
 
