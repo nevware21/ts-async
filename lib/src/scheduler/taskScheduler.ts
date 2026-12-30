@@ -232,14 +232,21 @@ export function createTaskScheduler(newPromise?: <T>(executor: PromiseExecutor<T
             }
         };
 
-        if (!_theTask) {
-            // We don't have any currently running task, so just start the next task
-            newTask.p = newPromise(_runTask(newTask, startAction));
-        } else {
-            // Start a new promise which will wait until all current active tasks are completed before starting
-            // the new task, it does not resolve this scheduled task until after the new task is resolve to
-            // ensure that all scheduled tasks are completed in the correct order
-            newTask.p = _waitForPreviousTask(newTask, _theTask, startAction);
+        try {
+            if (!_theTask) {
+                // We don't have any currently running task, so just start the next task
+                newTask.p = newPromise(_runTask(newTask, startAction));
+            } else {
+                // Start a new promise which will wait until all current active tasks are completed before starting
+                // the new task, it does not resolve this scheduled task until after the new task is resolve to
+                // ensure that all scheduled tasks are completed in the correct order
+                newTask.p = _waitForPreviousTask(newTask, _theTask, startAction);
+            }
+        } catch (e) {
+            // The promise creator threw, when it did so before calling the executor nothing else removes the task and the
+            // scheduler would never be idle again. Otherwise the task is running (or will run) and is removed when it ends
+            !newTask.ex && _doCleanup(newTask);
+            throw e;
         }
 
         // Set this new task as the last one, so that any future tasks will wait for this one
@@ -258,6 +265,8 @@ export function createTaskScheduler(newPromise?: <T>(executor: PromiseExecutor<T
 
         // Create and return the promise executor for this action
         return <T>(onTaskResolve: ResolvePromiseHandler<T>, onTaskReject: RejectPromiseHandler) => {
+            taskDetail.ex = true;
+
             const _promiseReject = (reason: any) => {
                 taskDetail.rj = taskDetail.rj || reason || _createError(REJECTED_ERROR, taskDetail);
                 taskDetail[REJECT] = _rejectDone;
@@ -310,6 +319,8 @@ export function createTaskScheduler(newPromise?: <T>(executor: PromiseExecutor<T
         _startBlockedTimer();
 
         return newPromise((onWaitResolve, onWaitReject) => {
+            taskDetail.ex = true;
+
             //#ifdef DEBUG
             let taskId = taskDetail.id;
             let prevTaskId = prevTask.id;
