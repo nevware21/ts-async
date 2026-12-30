@@ -18,6 +18,7 @@ import { PolyPromise } from "../../../src/polyfills/promise";
 import { createResolvedPromise, setCreatePromiseImpl } from "../../../src/promise/promise";
 import { setPromiseDebugState } from "../../../src/promise/debug";
 import { createTaskScheduler } from "../../../src/scheduler/taskScheduler";
+import { ITaskScheduler } from "../../../src/interfaces/ITaskScheduler";
 import { doAwait, doAwaitResponse } from "../../../src/promise/await";
 import sinon from "sinon";
 
@@ -168,6 +169,38 @@ describe("Validate taskScheduler timeouts", () => {
         assert.ok(countTimers() <= timers, "Expected the timer of the task to be stopped");
     });
 
+    it("keeps the timeout of a task that was started before the promise creator threw", () => {
+        let created: any = null;
+        let resolveLater: any = null;
+        let scheduler = createTaskScheduler((executor) => {
+            created = createSyncPromise(executor);
+            throw new Error("creator failed");
+        }, "throws-with-timeout");
+
+        let error: any = null;
+        try {
+            scheduler.queue(() => createSyncPromise<number>((resolve) => {
+                resolveLater = resolve;
+            }), "running", 10);
+        } catch (e) {
+            error = e;
+        }
+
+        let reason: any = null;
+        created.catch((theReason: any) => {
+            reason = theReason;
+        });
+
+        assert.equal(error && error.message, "creator failed", "Expected queue() to throw the error of the creator");
+        assert.ok(!!resolveLater, "Expected the task to be started");
+        assert.equal(created.state, "pending", "Expected the task to be running");
+
+        clock.tick(10);
+        assert.equal(created.state, "rejected", "Expected the task to time out");
+        assert.equal(reason && reason.name, "Timeout", "Expected the timeout error");
+        assert.equal(scheduler.idle, true, "Expected the scheduler to be idle after the timeout");
+    });
+
     it("doesn't start the timer of a task with a timeout whose result settles at once, even for a moment", () => {
         let gbl: any = getGlobal();
         let fakeSetTimeout = gbl.setTimeout;
@@ -222,6 +255,116 @@ describe("Validate taskScheduler timeouts", () => {
         clock.runMicrotasks();
         assert.equal(task.state, "rejected", "Expected the task to time out");
         assert.equal(outcome, "rejected: Timeout", "Expected the task to be rejected with the timeout error");
+    });
+});
+
+describe("Validate taskScheduler with a promise creator that throws", () => {
+    let failNext: boolean;
+
+    beforeEach(() => {
+        failNext = false;
+    });
+
+    function createOrThrow<T>(executor: PromiseExecutor<T>): IPromise<T> {
+        if (failNext) {
+            failNext = false;
+            throw new Error("creator failed");
+        }
+
+        return createSyncPromise(executor);
+    }
+
+    // Throws after the executor has been called
+    function createThenThrow<T>(executor: PromiseExecutor<T>): IPromise<T> {
+        let thePromise = createSyncPromise(executor);
+        if (failNext) {
+            failNext = false;
+            throw new Error("creator failed");
+        }
+
+        return thePromise;
+    }
+
+    function queueFails(scheduler: ITaskScheduler, startTask?: () => any, isStarted?: boolean) {
+        let started = false;
+        let error: any;
+
+        failNext = true;
+        try {
+            scheduler.queue(() => {
+                started = true;
+                return startTask && startTask();
+            });
+        } catch (e) {
+            error = e;
+        }
+
+        assert.equal(error && error.message, "creator failed", "Expected queue() to throw the error of the creator");
+        assert.equal(started, !!isStarted, "Unexpected start of the task");
+    }
+
+    it("is idle again when the task would have been started at once", () => {
+        let scheduler = createTaskScheduler(createOrThrow, "throws-at-once");
+
+        queueFails(scheduler);
+        assert.equal(scheduler.idle, true, "Expected the scheduler to be idle");
+
+        let next = scheduler.queue(() => 42);
+        assert.equal(next.state, "resolved", "Expected the next task to run");
+        assert.equal(scheduler.idle, true, "Expected the scheduler to be idle after the next task");
+    });
+
+    it("is idle again when the task would have waited for a previous one", () => {
+        let scheduler = createTaskScheduler(createOrThrow, "throws-waiting");
+        let resolveFirst: any = null;
+        let first = scheduler.queue(() => createSyncPromise<number>((resolve) => {
+            resolveFirst = resolve;
+        }));
+
+        queueFails(scheduler);
+        assert.equal(first.state, "pending", "Expected the first task to be still running");
+        assert.equal(scheduler.idle, false, "Expected the scheduler not to be idle while the first task is running");
+
+        // Waits for the first task, not for the one that failed
+        let next = scheduler.queue(() => 42);
+        assert.equal(next.state, "pending", "Expected the next task to wait for the first one");
+
+        resolveFirst(1);
+        assert.equal(first.state, "resolved", "Expected the first task to settle");
+        assert.equal(next.state, "resolved", "Expected the next task to run after the first one");
+        assert.equal(scheduler.idle, true, "Expected the scheduler to be idle after all of the tasks");
+    });
+
+    it("isn't idle while a task that was started before the creator threw is running", () => {
+        let scheduler = createTaskScheduler(createThenThrow, "throws-running");
+        let resolveTask: any = null;
+
+        queueFails(scheduler, () => createSyncPromise<number>((resolve) => {
+            resolveTask = resolve;
+        }), true);
+        assert.equal(scheduler.idle, false, "Expected the scheduler not to be idle while the task is running");
+
+        resolveTask(1);
+        assert.equal(scheduler.idle, true, "Expected the scheduler to be idle once the task has finished");
+    });
+
+    it("isn't idle while a task that waits for a previous one, which was set up before the creator threw, hasn't run", () => {
+        let scheduler = createTaskScheduler(createThenThrow, "throws-set-up");
+        let resolveFirst: any = null;
+        let first = scheduler.queue(() => createSyncPromise<number>((resolve) => {
+            resolveFirst = resolve;
+        }));
+
+        // Called before the task below is started, as it is added first
+        let idleAfterFirst: boolean = null as any;
+        first.then(() => {
+            idleAfterFirst = scheduler.idle;
+        });
+
+        queueFails(scheduler);
+        resolveFirst(1);
+        assert.equal(idleAfterFirst, false, "Expected the scheduler not to be idle before the task has run");
+        assert.equal(scheduler.idle, true, "Expected the scheduler to be idle after all of the tasks");
     });
 });
 

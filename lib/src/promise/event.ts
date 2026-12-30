@@ -6,7 +6,7 @@
  * Licensed under the MIT license.
  */
 
-import { dumpObj, getDocument, getInst, ICachedValue, createCachedValue, safe } from "@nevware21/ts-utils";
+import { dumpObj, getDocument, ICachedValue, createCachedValue, safe } from "@nevware21/ts-utils";
 
 const DISPATCH_EVENT = "dispatchEvent";
 let _hasInitEvent: ICachedValue<boolean>;
@@ -30,7 +30,8 @@ function _hasInitEventFn(doc: Document) {
 /**
  * @internal
  * @ignore
- * @param target
+ * Emits the event to the target, or logs it to the console when the target can't receive it
+ * @param target - The object to dispatch the event on, null on a runtime without a global object
  * @param evtName
  * @param populateEvent
  * @param useNewEvent
@@ -47,15 +48,23 @@ export function emitEvent(target: any, evtName: string, populateEvent: (theEvt: 
         theEvt.initEvent(evtName, false, true);
     }
 
-    if (theEvt && target[DISPATCH_EVENT]) {
+    if (theEvt && target && target[DISPATCH_EVENT]) {
         target[DISPATCH_EVENT](theEvt);
     } else {
-        let handler = target["on" + evtName];
+        let handler = target && target["on" + evtName];
         if (handler) {
             handler(theEvt);
         } else {
-            let theConsole: any = getInst("console");
-            theConsole && (theConsole["error"] || theConsole["log"])(evtName, dumpObj(theEvt));
+            // An error (e.g. when there is no console) is ignored, as it would be thrown from a timer. This is instead of a
+            // typeof check of the console, which uglify-js drops as it takes the console as always present
+            safe(() => {
+                // Read by its name, as getInst() needs a global object
+                let theConsole: any = console;
+
+                // Also pass the reason on its own, as the dump of the event doesn't have the message of an Error. It is passed
+                // as text, as a console may not be able to convert the reason itself (e.g. an object without a prototype)
+                theConsole[theConsole["error"] ? "error" : "log"](evtName, dumpObj(theEvt), dumpObj((theEvt as any).reason));
+            });
         }
     }
 }
