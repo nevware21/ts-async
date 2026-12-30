@@ -11,7 +11,7 @@ import { AwaitResponse } from "../interfaces/await-response";
 import { IPromise } from "../interfaces/IPromise";
 import { FinallyPromiseHandler, RejectedPromiseHandler, ResolvedPromiseHandler } from "../interfaces/types";
 import { REJECTED } from "../internal/constants";
-import { _getAwaitPromise } from "./base";
+import { _getAwaitPromise } from "./follow";
 
 /**
  * Helper to coallesce the promise resolved / reject into a single callback to simplify error handling.
@@ -171,6 +171,8 @@ export function doAwaitResponse<T, TResult1 = T, TResult2 = never>(value: T | IP
  * the rejectFn, as for `await`. The result is the promise that its `then()` returns, when that is a promise and it didn't
  * call a callback before returning, otherwise a new promise, which also waits for a promise that the thenable resolves
  * with, as `await` does.
+ * The ES5 build of this package creates a sync promise for that, and the ES2015 build one with `createPromise`, so in the
+ * ES2015 build the finallyFn and the callbacks added to it are called later (by default in a microtask), as after `await`.
  * @group Await Helper
  * @param value - The value or promise like value to wait for
  * @param resolveFn - The callback to call on the promise successful resolving.
@@ -219,6 +221,8 @@ export function doAwait<T, TResult1 = T, TResult2 = never>(value: T | IPromise<T
  * the rejectFn, as for `await`. The result is the promise that its `then()` returns, when that is a promise and it didn't
  * call a callback before returning, otherwise a new promise, which also waits for a promise that the thenable resolves
  * with, as `await` does.
+ * The ES5 build of this package creates a sync promise for that, and the ES2015 build one with `createPromise`, so in the
+ * ES2015 build the finallyFn and the callbacks added to it are called later (by default in a microtask), as after `await`.
  * @group Await Helper
  * @param value - The value or promise like value to wait for
  * @param resolveFn - The callback to call on the promise successful resolving.
@@ -267,6 +271,8 @@ export function doAwait<T, TResult1 = T, TResult2 = never>(value: T | PromiseLik
  * the rejectFn, as for `await`. The result is the promise that its `then()` returns, when that is a promise and it didn't
  * call a callback before returning, otherwise a new promise, which also waits for a promise that the thenable resolves
  * with, as `await` does.
+ * The ES5 build of this package creates a sync promise for that, and the ES2015 build one with `createPromise`, so in the
+ * ES2015 build the finallyFn and the callbacks added to it are called later (by default in a microtask), as after `await`.
  * @group Await Helper
  * @param value - The value or promise like value to wait for
  * @param resolveFn - The callback to call on the promise successful resolving.
@@ -341,8 +347,9 @@ export function doAwait<T, TResult1 = T, TResult2 = never>(value: T | IPromise<T
  * none (e.g. a native promise before ES2018) with its own `then()`. Any other thenable (e.g. an object with only a `then()`
  * function) is also waited for with its own `then()`, as `await` waits for it, using only the first call of its callbacks,
  * and the result is the promise that it returns, when that is a promise and it didn't call a callback before returning,
- * otherwise a new promise. An error from reading the `then` property, or that the `then()` of a thenable that isn't a
- * promise throws before calling a callback, rejects the result.
+ * otherwise a new promise (a sync promise in the ES5 build of this package, and one that `createPromise` creates in the
+ * ES2015 build). An error from reading the `then` property, or that the `then()` of a thenable that isn't a promise throws
+ * before calling a callback, rejects the result.
  * @group Await Helper
  * @param value - The value or promise like value to wait for
  * @param finallyFn - The finally function to call once the promise has resolved or rejected
@@ -360,8 +367,9 @@ export function doFinally<T>(value: T | IPromise<T> | PromiseLike<T>, finallyFn:
  * none (e.g. a native promise before ES2018) with its own `then()`. Any other thenable (e.g. an object with only a `then()`
  * function) is also waited for with its own `then()`, as `await` waits for it, using only the first call of its callbacks,
  * and the result is the promise that it returns, when that is a promise and it didn't call a callback before returning,
- * otherwise a new promise. An error from reading the `then` property, or that the `then()` of a thenable that isn't a
- * promise throws before calling a callback, rejects the result.
+ * otherwise a new promise (a sync promise in the ES5 build of this package, and one that `createPromise` creates in the
+ * ES2015 build). An error from reading the `then` property, or that the `then()` of a thenable that isn't a promise throws
+ * before calling a callback, rejects the result.
  * @group Await Helper
  * @param value - The value or promise like value to wait for
  * @param finallyFn - The finally function to call once the promise has resolved or rejected
@@ -379,8 +387,9 @@ export function doFinally<T>(value: T | PromiseLike<T>, finallyFn: FinallyPromis
  * none (e.g. a native promise before ES2018) with its own `then()`. Any other thenable (e.g. an object with only a `then()`
  * function) is also waited for with its own `then()`, as `await` waits for it, using only the first call of its callbacks,
  * and the result is the promise that it returns, when that is a promise and it didn't call a callback before returning,
- * otherwise a new promise. An error from reading the `then` property, or that the `then()` of a thenable that isn't a
- * promise throws before calling a callback, rejects the result.
+ * otherwise a new promise (a sync promise in the ES5 build of this package, and one that `createPromise` creates in the
+ * ES2015 build). An error from reading the `then` property, or that the `then()` of a thenable that isn't a promise throws
+ * before calling a callback, rejects the result.
  * @group Await Helper
  * @param value - The value or promise like value to wait for
  * @param finallyFn - The finally function to call once the promise has resolved or rejected
