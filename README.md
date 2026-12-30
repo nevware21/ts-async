@@ -114,7 +114,7 @@ In production, use a fixed version in the URL (`@nevware21/ts-async@<version>/..
 If your app also uses this package, load the polyfill before it. The polyfill bundle has its own copy of the promise implementation, so using both can duplicate it:
 
 - For ES5 runtimes (e.g. IE) keep the default (ES5) build. It works without a `Promise` class, so you only need the polyfill when other code uses the global `Promise`.
-- If all your runtimes can run ES2015 code, use the [ES2015 build](#using-the-es2015-build). You then only need the polyfill in the rare case that a runtime has no `Promise` class, or when other code uses one of the functions it adds (e.g. `allSettled`). A bundle with the polyfill that only uses `createPromise` is then ~18 KB instead of ~29 KB. Helpers that include the implementation themselves (e.g. `doAwait`) save much less.
+- If all your runtimes can run ES2015 code, use the [ES2015 build](#using-the-es2015-build). You then only need the polyfill in the rare case that a runtime has no `Promise` class, or when other code uses one of the functions it adds (e.g. `allSettled`). A bundle with the polyfill that only uses `createPromise` is then ~18 KB instead of ~29 KB, and one that also uses `createAllPromise` and `doAwait` is ~23 KB instead of ~31 KB.
 
 ## Language ECMAScript Support
 
@@ -128,19 +128,21 @@ The package includes an ES5 build, which bundlers and Node use by default, and a
 
 | Condition | Build of this package | Build of ts-utils | Bundle that creates one promise with `createPromise` |
 |-----------|-----------------------|-------------------|------------------------------------------------------|
-| None (the default) | ES5 | ES5 | ~12.4 KB |
-| `es2015` | ES2015 | ES2015 | ~2.2 KB |
-| `es2020` | ES2015 | ES2020 | ~2.2 KB |
-| `es2022` | ES2015 | ES2022 | ~2.2 KB |
-| `esnext` | ES2015 | ESNext | ~2.2 KB |
+| None (the default) | ES5 | ES5 | ~12.6 KB |
+| `es2015` | ES2015 | ES2015 | ~2.3 KB |
+| `es2020` | ES2015 | ES2020 | ~2.3 KB |
+| `es2022` | ES2015 | ES2022 | ~2.3 KB |
+| `esnext` | ES2015 | ESNext | ~2.3 KB |
 
 The code of this package is the same for ES2015 and later versions, so it doesn't have later builds, and each of these conditions selects its ES2015 build, so one condition selects a build of both packages. The bundles are minified with esbuild; the later builds of ts-utils leave out the polyfills of only a few of the functions which this package uses, so they make little difference to its size.
 
-Most of the ~12.4 KB is this package's own promise implementation. The ES5 build needs it because `createNativePromise`, the default of `createPromise`, uses `createAsyncPromise` when the runtime doesn't have a `Promise` class. The ES2015 build doesn't have this fallback, as every ES2015 runtime has a `Promise` class, so with one of these conditions:
+Most of the ~12.6 KB is this package's own promise implementation. The ES5 build needs it because `createNativePromise`, the default of `createPromise`, uses `createAsyncPromise` when the runtime doesn't have a `Promise` class. The ES2015 build doesn't have this fallback, as every ES2015 runtime has a `Promise` class, so with one of these conditions:
 
-- A bundle that only uses `createPromise`, `createNativePromise`, their resolved and rejected helpers (e.g. `createResolvedPromise`) or `createTimeoutPromise` doesn't include that implementation: it is ~2.2 to ~3.3 KB with one of them, and ~4 KB with all of them.
-- The other functions that create or wait for a promise still include that implementation, so a bundle that uses one of them is at least ~10.3 KB: the `createAsync*`, `createSync*` and `createIdle*` functions, `PolyPromise`, the all, allSettled, race and any helpers (including the native ones), `doAwait`, `doAwaitResponse`, `doFinally`, `arrForEachAsync`, `iterForOfAsync`, `doWhileAsync` and `createTaskScheduler`.
-- Without a `Promise` class `createNativePromise`, and each function that uses it, throws a `TypeError` (`Promise: not supported by this runtime`), until one is added (e.g. by a polyfill). By default that includes `createPromise` and the other default helpers, `createTimeoutPromise`, the `queue()` function of a task scheduler, and `arrForEachAsync`, `iterForOfAsync` and `doWhileAsync` as soon as they have to wait for a promise or another thenable (e.g. one that the callback returns). If you need the ES2015 build on such a runtime, call `setCreatePromiseImpl(createAsyncPromise)` first, so these use this package's own implementation (the native helpers still throw).
+- A bundle that only uses `createPromise`, `createNativePromise`, their resolved and rejected helpers (e.g. `createResolvedPromise`) or `createTimeoutPromise` doesn't include that implementation: it is ~2.2 to ~3.4 KB with one of them, and ~4 KB with all of them.
+- A bundle that uses a function that waits for a promise doesn't include it either: it is ~4.3 to ~5.8 KB with `doAwait`, `doAwaitResponse`, `doFinally`, `arrForEachAsync`, `iterForOfAsync` or `doWhileAsync`, ~5.9 to ~7 KB with one of the all, allSettled, race and any helpers (the default or the native ones), and ~8.5 to ~8.6 KB with `createTaskScheduler`. With the ES5 build these are ~12.2 to ~16.1 KB.
+- Only the functions that create a promise with that implementation include it, so a bundle that uses one of them is at least ~10.4 KB: the `createAsync*`, `createSync*` and `createIdle*` functions, and `PolyPromise`.
+- When `doAwait`, `doAwaitResponse` or `doFinally` has to create a promise, for a thenable whose `then()` doesn't return one (or calls a callback before it returns), it uses `createPromise`, where the ES5 build creates a sync promise. So the callbacks that you add to the promise that they return, and the `finallyFn` of `doAwait`, are called later (by default in a microtask), as after an `await`. The other callbacks that you pass to them are called at the same time as with the ES5 build. The callbacks of `iterForOfAsync`, `doWhileAsync` and `arrForEachAsync` are also called later when these functions wait for a promise that was created like this (e.g. when the `next()` of an iterator returns such a thenable). In `createRacePromise` or `createAnyPromise` another item that is ready at once, such as a plain value, can win before a promise that was created like this, as it can before any native promise. When a promise that `doAwait`, `doAwaitResponse` or `doFinally` creates like this rejects and nothing handles it, by default that ends a Node process, as for any native promise, where the sync promise of the ES5 build only emits the `unhandledRejection` event. A native promise also only has `finally()` when the runtime does (ES2018 and later), so use `doFinally` if you support an earlier one.
+- Without a `Promise` class `createNativePromise`, and each function that uses it, throws a `TypeError` (`Promise: not supported by this runtime`), until one is added (e.g. by a polyfill). By default that includes `createPromise` and the other default helpers, `createTimeoutPromise`, the `queue()` function of a task scheduler, and `arrForEachAsync`, `iterForOfAsync` and `doWhileAsync` as soon as they have to wait for a promise or another thenable (e.g. one that the callback returns), and `doAwait`, `doAwaitResponse` and `doFinally` when they have to create a promise (see above). If you need the ES2015 build on such a runtime, call `setCreatePromiseImpl(createAsyncPromise)` first, so these use this package's own implementation (the native helpers still throw).
 
 A library that publishes its own bundle with this package in it can set the condition when it creates that bundle, if every runtime that the library supports has the functions of the condition's version, which include the `Promise` class (see the notes below). A bundle for ES5 runtimes keeps the default build, and its size.
 

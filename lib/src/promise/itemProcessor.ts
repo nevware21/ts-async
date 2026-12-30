@@ -58,6 +58,11 @@ let _syncChainDepth = 0;
  * unwind; this means very deep / recursive "sync" chains may yield asynchronously. The depth is
  * automatically restored (effectively "reset") once execution returns to, or is resumed from, a genuine
  * asynchronous boundary.
+ *
+ * The limit also applies to the callbacks that `doAwait`, `doAwaitResponse`, `doFinally`, `iterForOfAsync`,
+ * `doWhileAsync` and `arrForEachAsync` call for a thenable that isn't a promise. In the ES2015 build of this package that
+ * hop is a promise that `createPromise` creates (by default a native promise, so a microtask, also when the detection of
+ * fake timers is enabled), so with `setCreatePromiseImpl(createIdlePromise)` each hop waits for the runtime to be idle.
  * @since 0.7.0
  * @group Promise
  * @param maxDepth - The maximum number of consecutive synchronous continuations to allow before forcing
@@ -146,22 +151,21 @@ function _scheduleCallback(callback: () => void): void {
 /**
  * @internal
  * @ignore
- * Executes the given pending continuation, tracking (and bounding) how many consecutive synchronous
- * continuations have been executed. Once the configured maximum ({@link setMaxSyncPromiseChainDepth})
- * has been reached, the continuation is instead deferred via a microtask (or a 0ms timeout when fake
- * timers are detected, see {@link _scheduleCallback}) so the call stack can unwind; the depth is
- * naturally back at zero by the time that deferred continuation actually runs.
- * @param fn - The pending continuation to execute
+ * Returns whether the configured maximum ({@link setMaxSyncPromiseChainDepth}) of consecutive synchronous
+ * continuations has been reached, so the next one must be deferred to let the call stack unwind
  */
-function _runPendingItem(fn: PromisePendingFn): void {
-    if (_maxSyncChainDepth > 0 && _syncChainDepth >= _maxSyncChainDepth) {
-        _scheduleCallback(function () {
-            _runPendingItem(fn);
-        });
+export function _isMaxSyncDepth(): boolean {
+    return _maxSyncChainDepth > 0 && _syncChainDepth >= _maxSyncChainDepth;
+}
 
-        return;
-    }
-
+/**
+ * @internal
+ * @ignore
+ * Executes the given continuation, tracking how many consecutive synchronous continuations have been executed
+ * (see {@link _isMaxSyncDepth})
+ * @param fn - The continuation to execute
+ */
+export function _runSyncItem(fn: PromisePendingFn): void {
     _syncChainDepth++;
     try {
         fn();
@@ -176,11 +180,27 @@ function _runPendingItem(fn: PromisePendingFn): void {
 /**
  * @internal
  * @ignore
- * Return an item processor that processes all of the pending items synchronously
- * @return An item processor
+ * Defers the given pending continuation via a microtask (or a 0ms timeout when fake timers are detected, see
+ * {@link _scheduleCallback}) so the call stack can unwind; the depth is naturally back at zero by the time that
+ * deferred continuation actually runs.
+ * @param fn - The pending continuation to defer
+ */
+function _deferItem(fn: PromisePendingFn): void {
+    _scheduleCallback(() => {
+        syncItemProcessor([ fn ]);
+    });
+}
+
+/**
+ * @internal
+ * @ignore
+ * An item processor that processes all of the pending items synchronously, unless the maximum depth has been reached (see
+ * {@link _isMaxSyncDepth}), where each of them is deferred. This is checked once, as {@link _runSyncItem} restores the
+ * depth after each item, so that check needs no additional function on the call stack while an item runs
+ * @param pending - The pending continuations to execute
  */
 export function syncItemProcessor(pending: PromisePendingFn[]): void {
-    arrForEach(pending, _runPendingItem);
+    arrForEach(pending, _isMaxSyncDepth() ? _deferItem : _runSyncItem);
 }
 
 /**

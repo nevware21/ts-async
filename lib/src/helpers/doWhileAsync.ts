@@ -10,7 +10,7 @@ import { fnCall, isFunction, utcNow } from "@nevware21/ts-utils";
 import { IPromise } from "../interfaces/IPromise";
 import { createPromise } from "../promise/promise";
 import { doAwait } from "../promise/await";
-import { _getAwaitPromise } from "../promise/base";
+import { _getAwaitPromise } from "../promise/follow";
 import { RejectPromiseHandler, ResolvePromiseHandler } from "../interfaces/types";
 import { IWhileState } from "../interfaces/IWhileState";
 

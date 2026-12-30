@@ -20,7 +20,9 @@
  *
  * The create-promise checks give the size of a bundle that creates one promise with createPromise. With the es2015
  * condition it doesn't include this package's own promise implementation, which the ES5 build falls back to on a runtime
- * without a Promise class, and which is most of the size of the ES5 check.
+ * without a Promise class, and which is most of the size of the ES5 check. The await, all and scheduler checks give the
+ * size of a bundle that only uses doAwait, createAllPromise or createTaskScheduler with this condition, which don't
+ * include it either.
  *
  * No check has a time limit, so "running: false" stops @size-limit/time from running each bundle in headless Chrome,
  * which takes most of the time of the checks.
@@ -77,17 +79,18 @@ function _es2015Checks(name, condition, fullLimit, zipLimit) {
 }
 
 /**
- * Returns the full and gzipped checks of a bundle that creates one promise with createPromise
- * @param name - The prefix of the checks' names
+ * Returns the full and gzipped checks of a bundle that uses one function
+ * @param name - The name of the full check, and the prefix of the name of the gzipped one
+ * @param func - The function that the bundle imports
  * @param build - The build's folder in lib/dist (es5 or es6)
  * @param condition - The condition, if any
  * @param fullLimit - The limit of the minified bundle
  * @param zipLimit - The limit of the minified and gzipped bundle
  */
-function _createPromiseChecks(name, build, condition, fullLimit, zipLimit) {
+function _functionChecks(name, func, build, condition, fullLimit, zipLimit) {
     const check = {
         path: "lib/dist/" + build + "/mod/ts-async.js",
-        import: "{ createPromise }",
+        import: "{ " + func + " }",
         ignore: _ignorePolyfills(build),
         running: false
     };
@@ -97,8 +100,8 @@ function _createPromiseChecks(name, build, condition, fullLimit, zipLimit) {
     }
 
     return [
-        Object.assign({ name: name + "-create-promise", limit: fullLimit, brotli: false }, check),
-        Object.assign({ name: name + "-create-promise-zip", limit: zipLimit, gzip: true }, check)
+        Object.assign({ name: name, limit: fullLimit, brotli: false }, check),
+        Object.assign({ name: name + "-zip", limit: zipLimit, gzip: true }, check)
     ];
 }
 
@@ -119,12 +122,15 @@ module.exports = [
         ignore: _ignorePolyfills("es5"),
         running: false
     },
-    ..._es2015Checks("es6", "es2015", "21 kb", "9.5 Kb"),
-    ..._es2015Checks("es2020", "es2020", "21 kb", "9.5 Kb"),
-    ..._es2015Checks("es2022", "es2022", "21 kb", "9.5 Kb"),
-    ..._es2015Checks("esnext", "esnext", "21 kb", "9.5 Kb"),
-    ..._createPromiseChecks("es5", "es5", null, "12.75 kb", "6 Kb"),
-    ..._createPromiseChecks("es6", "es6", "es2015", "2.5 kb", "1.25 Kb"),
+    ..._es2015Checks("es6", "es2015", "21.5 kb", "9.75 Kb"),
+    ..._es2015Checks("es2020", "es2020", "21.5 kb", "9.75 Kb"),
+    ..._es2015Checks("es2022", "es2022", "21.5 kb", "9.75 Kb"),
+    ..._es2015Checks("esnext", "esnext", "21.5 kb", "9.75 Kb"),
+    ..._functionChecks("es5-create-promise", "createPromise", "es5", null, "12.75 kb", "6 Kb"),
+    ..._functionChecks("es6-create-promise", "createPromise", "es6", "es2015", "2.5 kb", "1.25 Kb"),
+    ..._functionChecks("es6-await", "doAwait", "es6", "es2015", "4.25 kb", "2.25 Kb"),
+    ..._functionChecks("es6-all", "createAllPromise", "es6", "es2015", "6 kb", "3 Kb"),
+    ..._functionChecks("es6-scheduler", "createTaskScheduler", "es6", "es2015", "8.75 kb", "4.25 Kb"),
     {
         name: "es5-promise",
         path: "lib/dist/es5/mod/ts-async.js",
@@ -155,7 +161,7 @@ module.exports = [
     {
         name: "es5-polypromise",
         path: "lib/dist/es5/mod/ts-async.js",
-        limit: "16.5 kb",
+        limit: "16.75 kb",
         import: "{ PolyPromise }",
         brotli: false,
         running: false
