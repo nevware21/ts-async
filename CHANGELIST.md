@@ -1,5 +1,9 @@
 # Unreleased
 
+## Changelog
+
+# v0.8.0 Dec 30th, 2026
+
 ## Breaking changes
 
 The types of the all, allSettled, race, any, resolved and rejected helpers now match the native `Promise` types (for the resolved helpers, those of TypeScript 4.9 and later, whose `Promise.resolve` also unwraps a promise of a promise), so code that compiled with v0.7.0 may need the same small changes it would need with the native `Promise` types. Some runtime behavior also changes, mostly to match the native behavior, each listed as a **Behavior change** in the changelog below; the two most likely to affect existing code, the handling of thenables and the results of the all helpers, are also listed here. In these examples `getCount()` returns an `IPromise<number>`.
