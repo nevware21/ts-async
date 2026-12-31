@@ -9,6 +9,7 @@
 import { assert } from "@nevware21/tripwire";
 import { arrForEach, asString, dumpObj, getGlobal, isNode, isWebWorker, objHasOwn, setBypassLazyCache } from "@nevware21/ts-utils";
 import { createAsyncRejectedPromise } from "../../../src/promise/asyncPromise";
+import { doAwait } from "../../../src/promise/await";
 import { IPromise } from "../../../src/interfaces/IPromise";
 import { setPromiseDebugState } from "../../../src/promise/debug";
 import { PolyPromise } from "../../../src/polyfills/promise";
@@ -84,6 +85,14 @@ function _unhandledNodeRejection(reason: any, promise: any) {
     }
 
     return "Handled!";
+}
+
+// Returns a promise of another library, which has then() and catch() but no finally()
+function _createLibPromise(promise: any): any {
+    return {
+        then: (onFulfilled: any, onRejected: any) => _createLibPromise(promise.then(onFulfilled, onRejected)),
+        catch: (onRejected: any) => _createLibPromise(promise.catch(onRejected))
+    };
 }
 
 interface TestDefinition {
@@ -303,5 +312,57 @@ function batchTests(testKey: string, definition: TestDefinition) {
 
         // Node 24+ may defer or suppress unhandledRejection for later-handled chains
         assert.ok(_unhandledEvents.length <= 1, "Unexpected unhandled rejection events - " + dumpObj(_unhandledEvents));
+    });
+
+    it("Test doAwait with a finallyFn when the caller handles the promise that it returns", async () => {
+        assert.equal(_unhandledEvents.length, 0, "No unhandled rejections");
+
+        let error = new Error("Simulated Rejected Promise - doAwait with a finallyFn");
+        let finallyCalled = 0;
+        let getReason = async (value: any, resolveFn: (() => any) | null) => {
+            try {
+                await doAwait(value, resolveFn, undefined, () => {
+                    finallyCalled++;
+                });
+            } catch (e) {
+                return e;
+            }
+
+            assert.fail("Expected the promise to be rejected");
+        };
+
+        assert.equal(await getReason(createRejectedPromise(error), () => 1), error, "Expected the reason of the promise");
+        assert.equal(await getReason(createRejectedPromise(error).catch(() => 1), () => {
+            throw error;
+        }), error, "Expected the error of the resolve function");
+        assert.equal(await getReason(1, () => createRejectedPromise(error)), error, "Expected the reason of the promise that the resolve function returns");
+        assert.equal(await getReason({
+            then: (_resolve: any, reject: (reason: any) => void) => reject(error)
+        }, () => 1), error, "Expected the reason of a thenable");
+        assert.equal(await getReason(_createLibPromise(createRejectedPromise(error)), () => 1), error, "Expected the reason of a promise without finally()");
+        assert.equal(await getReason(createRejectedPromise(error), null), error, "Expected the reason of the promise with only a finallyFn");
+        assert.equal(finallyCalled, 6, "Expected the finallyFn to be called each time");
+
+        // Let runtime unhandled-rejection bookkeeping settle (Node 24 needs more time)
+        await new Promise((resolve) => setTimeout(resolve, 250));
+
+        assert.equal(_unhandledEvents.length, 0, "Unhandled rejection should not have been emitted - " + dumpObj(_unhandledEvents));
+    });
+
+    it("Test doAwait with a finallyFn when nothing handles the promise that it returns", async () => {
+        assert.equal(_unhandledEvents.length, 0, "No unhandled rejections");
+
+        let finallyCalled = 0;
+        doAwait(createRejectedPromise(new Error("Simulated Rejected Promise - doAwait with a finallyFn and no handler")), () => 1, undefined, () => {
+            finallyCalled++;
+        });
+
+        await waitForUnhandledRejection();
+
+        // Also wait for a second event, as this must only be reported once
+        await new Promise((resolve) => setTimeout(resolve, 250));
+
+        assert.equal(finallyCalled, 1, "Expected the finallyFn to be called");
+        assert.equal(_unhandledEvents.length, 1, "Unhandled rejection should have been emitted once - " + dumpObj(_unhandledEvents));
     });
 }
