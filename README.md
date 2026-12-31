@@ -93,7 +93,7 @@ The package provides a simple polyfill wrapper which is built around the `asynch
 
 To use it on a runtime without a `Promise` class (e.g. IE), load one of the polyfill bundles before any code that uses `Promise`. It adds `PolyPromise` as the global `Promise` class, or when there already is one, only its missing `all`, `allSettled`, `resolve` and `reject` functions.
 
-This needs a version after v0.7.0, whose polyfill bundles throw an error on a runtime without a `Promise` class.
+This needs v0.8.0 or later, as the polyfill bundles of v0.7.0 throw an error on a runtime without a `Promise` class.
 
 With a bundler, import it first in the entry file of your app:
 
@@ -208,7 +208,7 @@ Install the npm packare: `npm install @nevware21/ts-async --save`
 > It is suggested / recommended that you use the following definition in your `package.json` so that you are compatible with any future releases as they become available
 > we do not intend to make ANY known breaking changes moving forward until v2.x 
 > ```json
-> "@nevware21/ts-async": ">= 0.7.0 < 2.x"
+> "@nevware21/ts-async": ">= 0.8.0 < 2.x"
 > ```
 
 And then just import the helpers and use them.
