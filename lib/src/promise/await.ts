@@ -173,6 +173,15 @@ export function doAwaitResponse<T, TResult1 = T, TResult2 = never>(value: T | IP
  * with, as `await` does.
  * The ES5 build of this package creates a sync promise for that, and the ES2015 build one with `createPromise`, so in the
  * ES2015 build the finallyFn and the callbacks added to it are called later (by default in a microtask), as after `await`.
+ *
+ * With a finallyFn, when the result is a promise or another thenable, the promise that {@link doFinally} returns for it is
+ * returned. As for the `finally()` of a promise, it settles once the finallyFn has finished, including a promise that the
+ * finallyFn returns, and it rejects when the finallyFn throws, or when the promise that the finallyFn returns rejects. A
+ * result that isn't a promise or another thenable is returned as it is, after calling the finallyFn.
+ * The promise that doAwait returns would never settle when the finallyFn waits for it, so the finallyFn must not do that,
+ * not even through another promise (e.g. in a task of a task scheduler, by returning the promise of another task that it
+ * queues on the same scheduler). For the same reason the resolveFn and rejectFn must not return the promise that doAwait
+ * returns, and the finallyFn would then never be called.
  * @group Await Helper
  * @param value - The value or promise like value to wait for
  * @param resolveFn - The callback to call on the promise successful resolving.
@@ -181,7 +190,9 @@ export function doAwaitResponse<T, TResult1 = T, TResult2 = never>(value: T | IP
  * @returns The passed value, if it is a promise and there is either a resolve or reject handler
  * then it will return a chained promise with the value from the resolve or reject handler (depending
  * whether it resolve or rejects): the promise that its `then()` returns, or for a thenable whose `then()`
- * doesn't return a promise (or calls a callback before returning), a new promise.
+ * doesn't return a promise (or calls a callback before returning), a new promise. With a finallyFn, when that result
+ * (or the passed value, without a resolve and reject handler) is a promise or another thenable, it returns the promise
+ * that {@link doFinally} returns for it.
  * @example
  * ```ts
  * let promise = createPromise<number>((resolve, reject) => {
@@ -223,6 +234,15 @@ export function doAwait<T, TResult1 = T, TResult2 = never>(value: T | IPromise<T
  * with, as `await` does.
  * The ES5 build of this package creates a sync promise for that, and the ES2015 build one with `createPromise`, so in the
  * ES2015 build the finallyFn and the callbacks added to it are called later (by default in a microtask), as after `await`.
+ *
+ * With a finallyFn, when the result is a promise or another thenable, the promise that {@link doFinally} returns for it is
+ * returned. As for the `finally()` of a promise, it settles once the finallyFn has finished, including a promise that the
+ * finallyFn returns, and it rejects when the finallyFn throws, or when the promise that the finallyFn returns rejects. A
+ * result that isn't a promise or another thenable is returned as it is, after calling the finallyFn.
+ * The promise that doAwait returns would never settle when the finallyFn waits for it, so the finallyFn must not do that,
+ * not even through another promise (e.g. in a task of a task scheduler, by returning the promise of another task that it
+ * queues on the same scheduler). For the same reason the resolveFn and rejectFn must not return the promise that doAwait
+ * returns, and the finallyFn would then never be called.
  * @group Await Helper
  * @param value - The value or promise like value to wait for
  * @param resolveFn - The callback to call on the promise successful resolving.
@@ -231,7 +251,9 @@ export function doAwait<T, TResult1 = T, TResult2 = never>(value: T | IPromise<T
  * @returns The passed value, if it is a promise and there is either a resolve or reject handler
  * then it will return a chained promise with the value from the resolve or reject handler (depending
  * whether it resolve or rejects): the promise that its `then()` returns, or for a thenable whose `then()`
- * doesn't return a promise (or calls a callback before returning), a new promise.
+ * doesn't return a promise (or calls a callback before returning), a new promise. With a finallyFn, when that result
+ * (or the passed value, without a resolve and reject handler) is a promise or another thenable, it returns the promise
+ * that {@link doFinally} returns for it.
  * @example
  * ```ts
  * let promise = createPromise<number>((resolve, reject) => {
@@ -273,6 +295,15 @@ export function doAwait<T, TResult1 = T, TResult2 = never>(value: T | PromiseLik
  * with, as `await` does.
  * The ES5 build of this package creates a sync promise for that, and the ES2015 build one with `createPromise`, so in the
  * ES2015 build the finallyFn and the callbacks added to it are called later (by default in a microtask), as after `await`.
+ *
+ * With a finallyFn, when the result is a promise or another thenable, the promise that {@link doFinally} returns for it is
+ * returned. As for the `finally()` of a promise, it settles once the finallyFn has finished, including a promise that the
+ * finallyFn returns, and it rejects when the finallyFn throws, or when the promise that the finallyFn returns rejects. A
+ * result that isn't a promise or another thenable is returned as it is, after calling the finallyFn.
+ * The promise that doAwait returns would never settle when the finallyFn waits for it, so the finallyFn must not do that,
+ * not even through another promise (e.g. in a task of a task scheduler, by returning the promise of another task that it
+ * queues on the same scheduler). For the same reason the resolveFn and rejectFn must not return the promise that doAwait
+ * returns, and the finallyFn would then never be called.
  * @group Await Helper
  * @param value - The value or promise like value to wait for
  * @param resolveFn - The callback to call on the promise successful resolving.
@@ -281,7 +312,9 @@ export function doAwait<T, TResult1 = T, TResult2 = never>(value: T | PromiseLik
  * @returns The passed value, if it is a promise and there is either a resolve or reject handler
  * then it will return a chained promise with the value from the resolve or reject handler (depending
  * whether it resolve or rejects): the promise that its `then()` returns, or for a thenable whose `then()`
- * doesn't return a promise (or calls a callback before returning), a new promise.
+ * doesn't return a promise (or calls a callback before returning), a new promise. With a finallyFn, when that result
+ * (or the passed value, without a resolve and reject handler) is a promise or another thenable, it returns the promise
+ * that {@link doFinally} returns for it.
  * @example
  * ```ts
  * let promise = createPromise<number>((resolve, reject) => {
@@ -309,8 +342,8 @@ export function doAwait<T, TResult1 = T, TResult2 = never>(value: T | IPromise<T
     let result: T | TResult1 | TResult2 | IPromise<T | TResult1 | TResult2> | PromiseLike<TResult1 | TResult2> = value;
 
     try {
-        // Without a callback the value is returned as it is, so it is only checked when there is one (once doFinally()
-        // is called with it, when there is a finallyFn)
+        // Without a resolveFn or rejectFn the value itself is the result, so it isn't checked here (when there is a
+        // finallyFn, doFinally() checks it, once)
         let thePromise = (resolveFn || rejectFn) ? _getAwaitPromise(value) : null;
         if (thePromise) {
             result = thePromise.t(resolveFn, rejectFn);
@@ -329,7 +362,8 @@ export function doAwait<T, TResult1 = T, TResult2 = never>(value: T | IPromise<T
         }
     } finally {
         if (finallyFn) {
-            doFinally(result as any, finallyFn);
+            // This promise also rejects when the result does, so it must be returned for the caller to be able to handle it
+            result = doFinally(result as any, finallyFn);
         }
     }
 
