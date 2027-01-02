@@ -160,7 +160,7 @@ For example, for the `es2015` condition (use `es2020`, `es2022` or `esnext` to a
 > - Select a condition only when all of your target runtimes have the functions of its version, as for `@nevware21/ts-utils`: the `es2015` condition needs at least Chrome 49, Edge 14, Firefox 51, Safari 10 or Node 6, and the [ts-utils README](https://github.com/nevware21/ts-utils#using-the-es2015-and-later-builds) gives the versions which the later conditions need.
 > - When more than one of these conditions is set, ts-utils uses its latest build and this package its ES2015 build, e.g. the Angular CLI's esbuild builder adds the `es2020` and `es2015` conditions.
 > - A condition also selects the entry of every other package in your bundle that has it, so check that your target runtimes support the result.
-> - The `exports` map and the `browser` field have the same layout as those of `@nevware21/ts-utils` (from v0.21.2), so with the same conditions both packages use the same kind of module, and an import and a `require()` of the package get one copy of it (and of its settings, e.g. `setCreatePromiseImpl`): with `module` both use the ES module build (e.g. Vite, webpack, Rollup and esbuild with their defaults), with `react-native` or `node`, and not `module`, both use the CommonJS build (e.g. React Native, Node and Jest's node environment), and with `browser` and none of these both use the CommonJS build (e.g. Jest with jsdom), or the ES module build when the tool also reads the package's `browser` field (e.g. esbuild, Wrangler, and Metro for the web without `react-native`). A tool which sets none of these conditions (e.g. esbuild's `neutral` platform, or Metro for iOS or Android without `react-native`) gives an import the ES module build and a `require()` the CommonJS build, so a bundle which does both includes two copies: add `module` (or for Metro `react-native`) to its conditions. Vite 6 and 7 with `browser` and not `module` in `resolve.conditions` also include two copies, as they only use the `browser` field for the `require()`: keep `defaultClientConditions`, which has `module`. See [How a Bundler Selects a Build](https://nevware21.github.io/ts-utils/build-selection.html) for ts-utils.
+> - The `exports` map and the `browser` field have the same layout as those of `@nevware21/ts-utils`, so with the same conditions both packages use the same kind of module, and an import and a `require()` of the package get one copy of it (and of its settings, e.g. `setCreatePromiseImpl`): with `module` both use the ES module build (e.g. Vite, webpack, Rollup and esbuild with their defaults), with `react-native` or `node`, and not `module`, both use the CommonJS build (e.g. React Native, Node and Jest's node environment), and with `browser` and none of these both use the CommonJS build (e.g. Jest with jsdom), or the ES module build when the tool also reads the package's `browser` field (e.g. esbuild, Wrangler, Vite, and Metro for the web without `react-native`). A tool which sets none of these conditions (e.g. esbuild's `neutral` platform, or Metro for iOS or Android without `react-native`) gives an import the ES module build and a `require()` the CommonJS build, so a bundle which does both includes two copies: add `module` (or for Metro `react-native`) to its conditions. A server (SSR) build of Vite for Node which bundles the package, and the `neutral` platform of esbuild and Rolldown, don't read the `browser` field, so when you set `browser` for one of these keep `module` too: without it an `import()` of the package doesn't have its functions (with esbuild only when you set `splitting: true`). Also keep `module` in your own conditions for esbuild's `node` platform when you set `splitting: true`, as an `import()` has the same problem there. See [How a Bundler Selects a Build](https://nevware21.github.io/ts-utils/build-selection.html) for ts-utils.
 > - The folders of the ES module builds (`dist/es5/mod` and `dist/es6/mod`) have a `package.json` with `"type": "module"`, so a tool which uses Node's rules to tell whether a `.js` file is an ES module (e.g. Jest's ES module mode) loads them as ES modules.
 > - A tool which makes an import map, so a browser loads the package as ES modules without a bundler, and which sets `browser` and not `module`, must also apply the package's `browser` field, which replaces the CommonJS build that `mod/browser.js` loads with the ES module build. `@jsenv/importmap-node-module` doesn't support an object `browser` field, so with its default conditions the browser can't load the package: add `module` to its conditions. This is the same for ts-utils (from v0.21.2).
 > - For Vite this only changes the browser build, a server (SSR) build still uses the ES5 build, except that before Vite 6 the option also applies to a package which a server build bundles (e.g. with `ssr.noExternal`).
@@ -169,6 +169,54 @@ For example, for the `es2015` condition (use `es2020`, `es2022` or `esnext` to a
 > - Node uses the ES5 CommonJS build for both `require()` and `import`, so both give the same module (and settings, e.g. `setCreatePromiseImpl`), or the ES2015 one with one of these conditions, e.g. `node --conditions=es2015`, which needs Node 14.9 or later (or 12.19 or a later 12.x).
 > - Every build has the same types (`dist/types/ts-async.d.ts`), so selecting a build doesn't change type checking.
 > - Import the package by its name. A file of the package can still be imported by its path with its extension (e.g. `@nevware21/ts-async/dist/es5/mod/ts-async.js`), but not without it, as the `exports` map doesn't add the extension, and not with Node 12.17 to 12.19, 13 or 14.0 to 14.12, which read the `exports` map but not its `"./*"` entry. Node 13.0 and 13.1 can't load the package by its name either, nor ts-utils, as they don't support conditions in an `exports` map. Use `@nevware21/ts-async/dist/types/ts-async.js` only for an `import type` in TypeScript, which reads the types from `dist/types/ts-async.d.ts`: there is no such `.js` file, so any other import of it compiles and then fails when it runs.
+
+### Bundles Which Import and `require()` the Package
+
+Some bundles which have both an `import` and a `require()` of this package fail when they run, e.g. with `objDefineProp is not a function`, `arrSlice is not a function` (or a short name in a minified bundle) or `init_ts_async is not defined`. The `require()` is often in a CommonJS dependency, and the bundle can fail even when that `require()` is never called, as the bundler doesn't run the ES module of the package before the code which uses it. This happens with esbuild (also in Wrangler), Rolldown and Vite 8, not with webpack, Rspack or Rollup. Vite 6 and 7 had another problem, which is also listed here:
+
+| Bundle | Versions of this package | What to do |
+|--------|--------------------------|------------|
+| esbuild with your own `conditions` without `module`, `node` or `react-native`, or before esbuild v0.16, and Wrangler, which sets its own | v0.8.0 | Update this package, which then also needs ts-utils v0.21.5 or later, or add `module` to the conditions: for Wrangler set the `WRANGLER_BUILD_CONDITIONS` environment variable (e.g. in a `.env` file) to `workerd,worker,browser,module` |
+| Rolldown or Vite 8 with your own conditions without `module` (for Vite with `browser`) | v0.8.0 | Update this package, or add `module` to the conditions (for Vite keep `defaultClientConditions`) |
+| Vite 6 or 7 with your own conditions with `browser` and without `module`, also without a `require()`: an `import()` of the package doesn't have its functions, e.g. `createPromise is not a function` | v0.8.0 | Update this package, or keep `defaultClientConditions` |
+| esbuild, Wrangler, Rolldown or Vite 8 with an `import` through another file which re-exports this package, also with the default conditions | All | See [below](#imports-through-another-file) |
+| Rolldown or Vite 8 with a bundle which is split into chunks, with CommonJS output, or with any output before Rolldown v1.1.2 (Vite v8.1.0) | All | See [below](#split-bundles-with-rolldown-and-vite-8) |
+
+The same applies to `@nevware21/ts-utils` v0.21.2 to v0.21.4, and to an import of it through another file. Its [One Copy for an Import and a `require()`](https://nevware21.github.io/ts-utils/build-selection.html#one-copy-for-an-import-and-a-require) section has more details, e.g. an esbuild plugin. For CommonJS output use the advice below.
+
+#### Imports Through Another File
+
+Whether such an `import` fails depends on the bundler's version and on how the other file (of another package, or of your application) re-exports this package. With esbuild and Wrangler it is mostly an `import` by name from a file with `export * from "@nevware21/ts-async"` whose `package.json` has `"sideEffects": false`. If you can change the `import` or that file, do one of these:
+
+- Import from `@nevware21/ts-async` itself
+- Use `export * from "@nevware21/ts-async"` in that file, not the names of the exports. If its `package.json` sets `sideEffects` to `false` or to a list, also list every file there which re-exports this package, directly or through another of these files, e.g. `"sideEffects": ["./index.js", "./async.js"]`
+
+If you can't (e.g. it's in another package), use one of these:
+
+- With esbuild and Wrangler add a CommonJS file to your application which requires this package, and make it the first `import` of each of your entry files, so the ES module of the package runs before the code which uses it. This needs no option of the bundler, and adds almost nothing to a bundle which already has a `require()` of the package
+
+  ```js
+  // load-ts-async.cjs
+  require("@nevware21/ts-async");
+  ```
+
+  ```js
+  // The first line of each entry file
+  import "./load-ts-async.cjs";
+  ```
+
+  If the `package.json` of your application sets `sideEffects`, add this file to the list (instead of `false` use `["./load-ts-async.cjs"]`), as otherwise esbuild leaves it out. With `splitting: true` also make it the first `import` of each file which uses the package while it loads, as esbuild can move that file to a chunk which runs before your entry file (Wrangler doesn't split the bundle)
+- With esbuild you can set `ignoreAnnotations: true` (`--ignore-annotations`) instead, which can make the bundle larger, as esbuild then ignores the `sideEffects` and `/* @__PURE__ */` comments of every package. Wrangler doesn't have this option
+- With Rolldown and Vite 8 set `strictExecutionOrder: true` in the `output` options, e.g. `build: { rolldownOptions: { output: { strictExecutionOrder: true } } }` for Vite, but not for CommonJS output which is split into chunks before Rolldown v1.2.1 (Vite v8.2.1), see below
+
+#### Split Bundles with Rolldown and Vite 8
+
+A bundle which is split into chunks and also has a `require()` of this package can fail, e.g. with `init_ts_async is not defined`, or with `createResolvedPromise is not a function` in a chunk which is loaded with `import()`:
+
+- With ES module output this only happens before Rolldown v1.1.2 (Vite v8.1.0). Update it, or set `strictExecutionOrder: true` in the `output` options
+- With CommonJS output (`format: "cjs"`) update to Rolldown v1.2.1 (Vite v8.2.1) or later and set `strictExecutionOrder: true`. If you can't update don't set it, as more of these bundles fail with it before v1.2.1. Instead keep `module` in the conditions, import from `@nevware21/ts-async` itself, and make `load-ts-async.cjs` (see above) the first `import` of each entry file. An entry file which re-exports this package must name the exports, e.g. `export { createPromise } from "@nevware21/ts-async"`, as before v1.2.1 one with `export * from "@nevware21/ts-async"` still fails
+
+These were checked with esbuild 0.15, 0.27 and 0.28, Wrangler 4.177, Rolldown 1.0.1 to 1.6.0 and Vite 8.0.13 to 8.4.6.
 
 ### TypeScript Type Definitions
 
