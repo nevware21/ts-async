@@ -12,8 +12,6 @@ import { IPromise } from "../interfaces/IPromise";
 import { AwaitedValue, PromiseExecutor } from "../interfaces/types";
 import { PROMISE_WRAPPER } from "../internal/constants";
 
-const toStringTagSymbol: symbol = (/*#__PURE__*/getKnownSymbol<symbol>(WellKnownSymbols.toStringTag));
-
 /**
  * The PolyPromiseConstructor interface represents the constructor for the polyfill Promise object.
  * @since 0.5.0
@@ -212,9 +210,12 @@ export let PolyPromise = (/*#__PURE__*/(function () {
         objDefineProp(this._$, PROMISE_WRAPPER, {
             value: this
         });
-        if (toStringTagSymbol) {
-            this[toStringTagSymbol] = "Promise";
+
+        const toStringTag = getKnownSymbol<symbol>(WellKnownSymbols.toStringTag);
+        if (toStringTag) {
+            this[toStringTag] = "Promise";
         }
+
         // Re-Expose the state of the underlying promise. It is configurable, as the createNativePromise of an older
         // version of this package (e.g. one that another library bundles) redefines the state of each promise it
         // creates with the global Promise class, which is this class once the polyfills install it
